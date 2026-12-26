@@ -78,6 +78,8 @@ echo "==> skrog-agent identity matches what the rootfs declares"
 "$work/usr/local/bin/skrog-agent" -version
 test "$("$work/usr/local/bin/skrog-agent" -version)" = "$(cat "$work/etc/skrog/agent-version")" \
     || { echo "agent-version file does not match the binary"; exit 1; }
+"$work/usr/local/bin/skrog-agent" -help 2>&1 | grep -q -- -host-access \
+    || { echo "skrog-agent is missing -host-access flag"; exit 1; }
 
 echo "==> provenance: one pinned commit per component"
 cat "$work/etc/skrog/commits"

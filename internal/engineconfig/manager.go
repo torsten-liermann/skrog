@@ -37,6 +37,11 @@ type Manager struct {
 	// change still lands on disk). Injected so this package needn't import the
 	// supervisor or provisioner.
 	Restart func(ctx context.Context) error
+	// HostGateway, when true, lets ApplyDefaults default host-gateway-ips to
+	// [DefaultHostGatewayIP] when unset. When false, ApplyDefaults removes
+	// host-gateway-ips if it still holds that default, leaving any user-set
+	// value alone.
+	HostGateway bool
 }
 
 func (m *Manager) daemonPath() string {
@@ -201,7 +206,20 @@ func (m *Manager) ApplyDefaults(ctx context.Context) ([]string, error) {
 	if keepLoopbackInsecure(cfg) {
 		added = append(added, "insecure-registries")
 	}
-	if len(added) == 0 {
+	changed := len(added) > 0
+	if m.HostGateway {
+		_, setPlural := cfg[HostGatewayIPKey]
+		_, setSingular := cfg[legacyHostGatewayIPKey]
+		if !setPlural && !setSingular {
+			cfg[HostGatewayIPKey] = []string{DefaultHostGatewayIP}
+			added = append(added, HostGatewayIPKey)
+			changed = true
+		}
+	} else if isDefaultHostGateway(cfg[HostGatewayIPKey]) {
+		delete(cfg, HostGatewayIPKey)
+		changed = true
+	}
+	if !changed {
 		return nil, nil
 	}
 	sort.Strings(added)

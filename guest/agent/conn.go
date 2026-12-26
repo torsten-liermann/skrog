@@ -32,6 +32,10 @@ func (c *vsockConn) Close() error                { return c.f.Close() }
 // peer that connects and never speaks cannot pin a goroutine and fd forever.
 func (c *vsockConn) SetReadDeadline(t time.Time) error { return c.f.SetReadDeadline(t) }
 
+// SetWriteDeadline bounds a blocking write; used on handshake and control
+// messages so a stalled peer cannot pin a writer indefinitely.
+func (c *vsockConn) SetWriteDeadline(t time.Time) error { return c.f.SetWriteDeadline(t) }
+
 // CloseWrite sends EOF to the peer while reads keep working.
 //
 // The shutdown goes through the os.File's SyscallConn rather than a stored raw

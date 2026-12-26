@@ -244,6 +244,47 @@ It also does not change what `docker ps` reports, or how the container sees its
 own address. The container is unaware of any of this; only the Windows side of
 the mapping changes.
 
+## Reaching Windows from a container (`host.docker.internal`)
+
+Containers can reach TCP services running on Windows — a local database, an IDE
+debugger, or a mock server bound to `127.0.0.1`, `[::1]`, or `0.0.0.0` — at
+`host.docker.internal:<port>`. The name is added to new containers
+automatically, and `--add-host=<name>:host-gateway` resolves `host-gateway` to
+the same host path. Traffic travels over the existing vsock channel between the
+engine distro and the Windows supervisor, so it works under both NAT and
+mirrored WSL networking without a Windows Firewall rule.
+
+Limits:
+
+- **TCP only.** UDP traffic is not forwarded.
+- **Not for `--network host`, `none`, or `container:<id>`.** The name is not
+  injected for those network modes. If a container already defines its own
+  `host.docker.internal` entry (via `--add-host` or `extra_hosts`), that entry
+  is kept.
+- **Not in BuildKit `RUN` steps.** `host.docker.internal` is added at container
+  creation, not during image builds.
+- **Older engine rootfs images** that predate `skrog-agent/3` keep working, but
+  `host.docker.internal` will not resolve until you run `skrog engine upgrade`
+  and `skrog restart`. `skrog doctor` reports when an upgrade is needed.
+- **Shared across engines.** Because all WSL2 distros share one network
+  namespace, the `host.docker.internal` address, DNAT rule, and listener are
+  shared, so with several engines keep `network.host-access` set the same in
+  all of them.
+
+> **Exposure:** when `network.host-access` is on (the default), containers can
+> reach every TCP service listening on the Windows loopback interface
+> (`127.0.0.1` and `[::1]`), matching Docker Desktop.
+
+To turn it off:
+
+```powershell
+skrog config set network.host-access off
+skrog restart
+```
+
+An administrator can also lock `network.host-access` through machine policy or
+Group Policy (`docs/policy.md`).
+
 ## Related
 
 - **[#507](https://github.com/wslkit/skrog/issues/507)** — the doctor check

@@ -39,6 +39,7 @@ func TestAppliesMatchesWhatTheSupervisorDoes(t *testing.T) {
 		{KeyProxy, AppliesOnStart, "engineAdapter.Start re-reads it and dockerd must restart"},
 		{KeyNoProxy, AppliesOnStart, "same path as the proxy"},
 		{KeyImportHostCAs, AppliesOnStart, "the CA bundle is injected at engine start"},
+		{KeyHostAccess, AppliesOnStart, "host-access address, DNAT rule, agent flag, and host-gateway-ips apply at engine start"},
 		{KeyGPU, AppliesOnStart, "the CDI spec is installed at engine start"},
 		{KeyGUI, AppliesOnStart, "the WSLg CDI spec is installed at engine start, like the GPU one"},
 		{KeyVerifySignature, AppliesOnUse, "only `skrog install` reads it"},

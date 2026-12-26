@@ -177,6 +177,7 @@ func rewriteBinds(client net.Conn, engine io.ReadWriteCloser, audit AuditSink, g
 	audit = withOrigin(audit, client)
 	root := distroRootOf(client)
 	resolve := distroResolveOf(client)
+	hostAccessFn := hostAccessFuncOf(client)
 	var distro string
 	if root != nil {
 		distro = OriginOf(client)
@@ -267,7 +268,8 @@ func rewriteBinds(client net.Conn, engine io.ReadWriteCloser, audit AuditSink, g
 		}
 
 		if isContainerCreate(req) {
-			denied, err := rewriteCreateBody(req, gate, prov, distro, root)
+			hostAccess := hostAccessFn != nil && hostAccessFn()
+			denied, err := rewriteCreateBody(req, gate, prov, distro, root, hostAccess)
 			switch {
 			case denied != nil:
 				// Admission control refused it (#120). 403 rather than 400:
@@ -726,7 +728,7 @@ func isHijack(resp *http.Response) bool {
 // distro and root are set for a connection relayed from an integrated WSL
 // distro (#656): that distro's own paths are judged in their Windows spelling
 // and sent to the engine under root.
-func rewriteCreateBody(req *http.Request, gate Gate, prov Provenance, distro string, root func() (string, error)) (denied, err error) {
+func rewriteCreateBody(req *http.Request, gate Gate, prov Provenance, distro string, root func() (string, error), hostAccess bool) (denied, err error) {
 	if req.Body == nil {
 		return nil, nil
 	}
@@ -801,6 +803,13 @@ func rewriteCreateBody(req *http.Request, gate Gate, prov Provenance, distro str
 	changed, err := translateHostConfig(body, root)
 	if err != nil {
 		return nil, err
+	}
+	if hostAccess {
+		addedHost, err := addHostDockerInternal(body)
+		if err != nil {
+			return nil, err
+		}
+		changed = changed || addedHost
 	}
 	if !changed {
 		req.Body = io.NopCloser(bytes.NewReader(raw))

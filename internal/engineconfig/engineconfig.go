@@ -83,6 +83,37 @@ var Defaults = map[string]string{
 	"userland-proxy": "false",
 }
 
+// HostGatewayIPKey is the daemon.json field dockerd reads to resolve
+// `host-gateway` in --add-host and ExtraHosts entries.
+const HostGatewayIPKey = "host-gateway-ips"
+
+// legacyHostGatewayIPKey is dockerd's older singular form. Setting both keys
+// fails `dockerd --validate`, so a user-set singular key also prevents Skrog
+// from writing HostGatewayIPKey.
+const legacyHostGatewayIPKey = "host-gateway-ip"
+
+// DefaultHostGatewayIP is the loopback address in the engine distro that Skrog
+// redirects to Windows loopback for host.docker.internal.
+const DefaultHostGatewayIP = "10.255.255.253"
+
+// isDefaultHostGateway reports whether v is the exact single-entry list Skrog
+// writes for HostGatewayIPKey, so turning network.host-access off removes only
+// Skrog's default and leaves any user-set value alone.
+func isDefaultHostGateway(v any) bool {
+	switch list := v.(type) {
+	case []string:
+		return len(list) == 1 && list[0] == DefaultHostGatewayIP
+	case []any:
+		if len(list) != 1 {
+			return false
+		}
+		s, ok := list[0].(string)
+		return ok && s == DefaultHostGatewayIP
+	default:
+		return false
+	}
+}
+
 // LoopbackRegistries are the addresses dockerd treated as insecure on its own,
 // whatever insecure-registries said, until engine 29.10.0. From 29.10.0 it adds
 // them only when insecure-registries is absent (moby/moby#53868), so setting

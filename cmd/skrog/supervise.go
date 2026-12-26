@@ -15,6 +15,7 @@ import (
 
 	"github.com/wslkit/skrog/internal/config"
 	"github.com/wslkit/skrog/internal/dockerctx"
+	"github.com/wslkit/skrog/internal/hostaccess"
 	"github.com/wslkit/skrog/internal/hostca"
 	"github.com/wslkit/skrog/internal/logging"
 	"github.com/wslkit/skrog/internal/pipeproxy"
@@ -29,10 +30,11 @@ import (
 
 // engineAdapter satisfies supervise.Engine with the provisioner's primitives.
 type engineAdapter struct {
-	p    *provision.Provisioner
-	opts provision.Options
-	cfg  *config.Watcher
-	log  *slog.Logger
+	p             *provision.Provisioner
+	opts          provision.Options
+	cfg           *config.Watcher
+	log           *slog.Logger
+	onEngineReady func()
 
 	// Enumerating the Windows root store costs real time, and an idle wake is
 	// an engine start, so the PEM is read once and reused. A read that failed
@@ -66,7 +68,11 @@ func (e *engineAdapter) Start(ctx context.Context) error {
 	// The cached CA reader stays: this process starts the engine many times
 	// and the certificate store does not change under it.
 	opts := withStartSettings(e.opts, e.cfg.Config(), func() []byte { return e.hostCAs(ctx) })
-	return e.p.StartEngine(ctx, opts)
+	err := e.p.StartEngine(ctx, opts)
+	if err == nil && e.onEngineReady != nil {
+		e.onEngineReady()
+	}
+	return err
 }
 
 // Reapply re-applies what a running engine does not own (#501).
@@ -75,7 +81,11 @@ func (e *engineAdapter) Start(ctx context.Context) error {
 // outlives `skrog restart`, so a value captured at launch goes stale.
 func (e *engineAdapter) Reapply(ctx context.Context) error {
 	opts := withStartSettings(e.opts, e.cfg.Config(), func() []byte { return e.hostCAs(ctx) })
-	return e.p.ReapplyRunning(ctx, opts)
+	err := e.p.ReapplyRunning(ctx, opts)
+	if e.onEngineReady != nil {
+		e.onEngineReady()
+	}
+	return err
 }
 
 func (e *engineAdapter) Stop(ctx context.Context) error {
@@ -319,13 +329,33 @@ flags:
 			"error", err)
 	}
 
+	// Reverse channel for host.docker.internal: dials the agent's
+	// HostAccessPort using this install's secret file (named engines each have
+	// their own StateDir and secret). Never wakes a stopped distro and does not
+	// cross the pipe server, so it never counts as idle activity.
+	haRunner := &hostaccess.Runner{
+		Dial:    hostaccess.NewVsockDialer(provision.AgentSecretPath(opts.StateDir)),
+		Enabled: p.HostAccessActive,
+		Logger:  log,
+	}
+
 	// Transport, engine adapter and idle probe. These were pluggable while
 	// there were two backends (#335); with one backend there is one of each.
 	d := engineDialer(targetDistro, "", opts.StateDir, log)
 	var (
 		dialer     pipeproxy.Dialer = d
-		engineImpl supervise.Engine = &engineAdapter{p: p, opts: opts, cfg: cfg, log: log}
-		busy                        = engineBusy(d, p, opts, log)
+		engineImpl supervise.Engine = &engineAdapter{
+			p:    p,
+			opts: opts,
+			cfg:  cfg,
+			log:  log,
+			onEngineReady: func() {
+				if p.HostAccessActive() {
+					haRunner.Wake()
+				}
+			},
+		}
+		busy = engineBusy(d, p, opts, log)
 	)
 
 	// One watcher, consulted wherever a setting is consumed (#202). `skrog
@@ -394,6 +424,7 @@ flags:
 		// And mount an integrated distro's own paths for its bind mounts.
 		DistroRoot:    mounts.Root,
 		DistroResolve: mounts.Resolve,
+		HostAccess:    p.HostAccessActive,
 		Logger:        log,
 		Handler:       handler,
 		Metrics:       metrics,
@@ -431,9 +462,19 @@ flags:
 	}
 	srv.Dialer = &demandDialer{sup: sup, inner: dialer}
 	runDone := make(chan struct{})
+	var loopWG sync.WaitGroup
+	loopWG.Add(2)
 	go func() {
-		defer close(runDone)
+		defer loopWG.Done()
 		sup.Run(ctx)
+	}()
+	go func() {
+		defer loopWG.Done()
+		haRunner.Run(ctx)
+	}()
+	go func() {
+		loopWG.Wait()
+		close(runDone)
 	}()
 
 	// Statistics the CLI cannot see from outside this process (#179), flushed

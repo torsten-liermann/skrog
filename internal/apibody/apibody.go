@@ -118,6 +118,7 @@ var Guarded = []string{
 	// and missing here, so a body could spell one twice and have the gate and
 	// dockerd read different values.
 	"NetworkMode",
+	"ExtraHosts",
 	"PidMode",
 	"IpcMode",
 	"UTSMode",

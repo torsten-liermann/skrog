@@ -96,6 +96,7 @@ func Registry() []Check {
 		checkMultiArch(),
 		checkEmulation(),
 		checkPublishedPorts(),
+		checkHostAccess(),
 		checkSubnets(),
 		checkContainerListeners(),
 		checkDistroFiles(),

@@ -316,6 +316,10 @@ marks those, and `config set` refuses to change a locked one.
                              and nowhere else) or "lan", where the supervisor relays published
                              ports to every interface so another device can reach them. Opt-in:
                              "lan" puts your containers on the network. See docs/ports.md.
+  network.host-access        let containers reach TCP services on Windows loopback via
+                             host.docker.internal and host-gateway; on/off ("on" by default).
+                             Applies on the next engine start (`skrog restart`). See
+                             docs/ports.md.
   gpu                        install the vendor CDI spec in the engine on every start, so a
                              container can use the GPU; on/off ("off" by default).
                              `skrog enable-gpu` sets this for you and checks the driver.

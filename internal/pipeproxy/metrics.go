@@ -116,6 +116,10 @@ func (c countingConn) distroResolve() func([]string) ([]string, error) {
 	return distroResolveOf(c.Conn)
 }
 
+func (c countingConn) hostAccessActive() func() bool {
+	return hostAccessFuncOf(c.Conn)
+}
+
 // CloseWrite forwards a half-close to the wrapped engine connection. See
 // countingConn.CloseWrite.
 func (c countingRWC) CloseWrite() error {

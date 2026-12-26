@@ -9,8 +9,10 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/wslkit/skrog/internal/engineconfig"
@@ -116,6 +118,10 @@ type Options struct {
 	// open windows and play sound (#582). Applied on every engine start, like
 	// GPUEnabled.
 	GUIEnabled bool
+	// HostAccess enables host.docker.internal / host-gateway forwarding to
+	// Windows loopback when the in-distro agent supports it (v3+). Applied on
+	// every engine start.
+	HostAccess bool
 	// VerifySignature checks the rootfs Sigstore signature before importing, in
 	// addition to the always-enforced checksum (#147). Opt-in, because it needs
 	// cosign on PATH and an air-gapped install has no transparency log to reach.
@@ -236,8 +242,9 @@ type Provisioner struct {
 	// The default backend now holds a COM apartment on a thread of its own
 	// (#356), and building one per call would start a thread per call — the
 	// supervisor asks on every health tick.
-	wslOnce    sync.Once
-	defaultWSL wsl.WSL
+	wslOnce          sync.Once
+	defaultWSL       wsl.WSL
+	hostAccessActive atomic.Bool
 }
 
 func (p *Provisioner) wsl() wsl.WSL {
@@ -471,21 +478,30 @@ func (p *Provisioner) applyNetwork(ctx context.Context, opts Options) error {
 
 // applyEngineDefaults lands engineconfig.Defaults in the distro's daemon.json
 // for keys the user has not set. Runs before dockerd launches; see Defaults for
-// why each one exists.
-func (p *Provisioner) applyEngineDefaults(ctx context.Context, opts Options) {
-	m := &engineconfig.Manager{WSL: p.wsl(), Distro: opts.Distro}
+// why each one exists. When hostGateway is true, host-gateway-ips is also
+// defaulted to HostAccessIP; when false, that default is removed again if the
+// user did not override it. Reports whether daemon.json was updated cleanly.
+func (p *Provisioner) applyEngineDefaults(ctx context.Context, opts Options, hostGateway bool) bool {
+	m := &engineconfig.Manager{WSL: p.wsl(), Distro: opts.Distro, HostGateway: hostGateway}
 	added, err := m.ApplyDefaults(ctx)
 	if err != nil {
 		p.logger().Warn("engine defaults not applied", "err", err)
-		return
+		return false
 	}
 	for _, k := range added {
-		v, ok := engineconfig.Defaults[k]
-		if !ok { // insecure-registries: loopback kept, not a default value
-			v = "+" + strings.Join(engineconfig.LoopbackRegistries, ",")
+		var v string
+		if k == engineconfig.HostGatewayIPKey {
+			v = engineconfig.DefaultHostGatewayIP
+		} else {
+			var ok bool
+			if v, ok = engineconfig.Defaults[k]; !ok {
+				// insecure-registries: loopback kept, not a default value
+				v = "+" + strings.Join(engineconfig.LoopbackRegistries, ",")
+			}
 		}
 		p.logger().Info("engine default applied", "key", "engine."+k, "value", v)
 	}
+	return true
 }
 
 // applyCDISpecs writes or removes the CDI specs Skrog owns in the distro: the
@@ -765,9 +781,31 @@ func (s *startPhases) args() []any {
 // Best-effort throughout, like the pieces it calls: none of them is fatal to a
 // running engine.
 func (p *Provisioner) ReapplyRunning(ctx context.Context, opts Options) error {
+	rawStateDir := opts.StateDir
 	opts = opts.withDefaults()
-	p.ensureAgentSecret(ctx, opts)
-	p.startAgent(ctx, opts)
+	return p.reapplyRunning(ctx, opts, rawStateDir)
+}
+
+func (p *Provisioner) reapplyRunning(ctx context.Context, opts Options, rawStateDir string) error {
+	agentVer, engineStarted, agentVerErr := p.probeRunningHostAccess(ctx, opts)
+	hostAccessWanted := opts.HostAccess && agentVerErr == nil && agentVer >= 3 && engineStarted
+	if opts.HostAccess && agentVerErr == nil && agentVer >= 3 && !engineStarted {
+		p.logger().Info("running engine was started without host.docker.internal; run `skrog restart` to activate it")
+	}
+	hostAccessActive := false
+	if hostAccessWanted {
+		// Host-access address and rule precede startAgent so skrog-agent can bind
+		// HostAccessListenAddr on lo immediately.
+		hostAccessActive = p.applyHostAccess(ctx, opts, true)
+	}
+	p.setHostAccessActive(rawStateDir, hostAccessActive)
+	p.ensureAgentSecretWithVersion(ctx, opts, agentVer, agentVerErr)
+	p.startAgent(ctx, opts, hostAccessActive)
+	if !hostAccessWanted {
+		// Restart our own agent without -host-access first, then remove the
+		// shared address and rule only if no other engine's agent is listening.
+		p.applyHostAccess(ctx, opts, false)
+	}
 	p.shareEngineSocket(ctx, opts)
 	// Kernel routing state, like the emulation handlers below: WSL owns the
 	// rules around it and can rebuild them, so re-assert it here too (#592).
@@ -788,6 +826,7 @@ func (p *Provisioner) ReapplyRunning(ctx context.Context, opts Options) error {
 
 // StartEngine launches dockerd and waits for its socket.
 func (p *Provisioner) StartEngine(ctx context.Context, opts Options) error {
+	rawStateDir := opts.StateDir
 	opts = opts.withDefaults()
 
 	ph := newStartPhases()
@@ -797,7 +836,7 @@ func (p *Provisioner) StartEngine(ctx context.Context, opts Options) error {
 		// Reported, not fatal: the engine IS running and usable, and refusing
 		// the start over an optional handler would be the worse answer. The
 		// supervisor gets the error too and says so in its own log (#501).
-		if err := p.ReapplyRunning(ctx, opts); err != nil {
+		if err := p.reapplyRunning(ctx, opts, rawStateDir); err != nil {
 			p.logger().Warn("engine is running but some of its settings could not be re-applied",
 				"error", err)
 		}
@@ -831,11 +870,34 @@ func (p *Provisioner) StartEngine(ctx context.Context, opts Options) error {
 		p.logger().Warn("foreign-architecture containers will not run", "error", err)
 	}
 
+	// Host-access networking (10.255.255.253/32 on lo and nat PREROUTING DNAT)
+	// and dockerd's host-gateway-ips default are gated on agent version 3+.
+	// Probed here only when HostAccess is requested, so a disabled start keeps
+	// the agent probe off the pre-launch critical path.
+	var (
+		agentVerProbed bool
+		agentVer       int
+		agentVerErr    error
+	)
+	if opts.HostAccess {
+		agentVer, agentVerErr = p.probeAgentVersion(ctx, opts)
+		agentVerProbed = true
+	}
+	hostAccessWanted := opts.HostAccess && agentVerErr == nil && agentVer >= 3
+	hostAccessSetupOK := false
+	if hostAccessWanted {
+		hostAccessSetupOK = p.applyHostAccess(ctx, opts, true)
+	}
+	hostAccessActive := hostAccessSetupOK
+
 	// Engine defaults Skrog holds an opinion on (engineconfig.Defaults), for
 	// installs whose daemon.json predates them. Only absent keys are written,
 	// and only after `dockerd --validate` accepts the result; a failure here
 	// is logged, not fatal -- the engine must still come up.
-	p.applyEngineDefaults(ctx, opts)
+	if !p.applyEngineDefaults(ctx, opts, hostAccessActive) {
+		hostAccessActive = false
+	}
+	p.setHostAccessActive(rawStateDir, hostAccessActive)
 	ph.mark("prelaunch")
 
 	// The files of integrated distros that containers use, before dockerd can
@@ -861,7 +923,7 @@ func (p *Provisioner) StartEngine(ctx context.Context, opts Options) error {
 	// Output goes to a log inside the distro; the caller gets it via
 	// `skrog logs` rather than having it interleaved here.
 	if _, err := p.wsl().Start(ctx, opts.Distro, "root",
-		"sh", "-c", integrate.GuardScript+"; [ -f /etc/skrog/network.env ] && . /etc/skrog/network.env; dockerd >>/var/log/dockerd.log 2>&1"); err != nil {
+		"sh", "-c", integrate.GuardScript+"; "+hostAccessMarkerCmd(hostAccessActive)+"; [ -f /etc/skrog/network.env ] && . /etc/skrog/network.env; dockerd >>/var/log/dockerd.log 2>&1"); err != nil {
 		return fmt.Errorf("launching dockerd: %w", err)
 	}
 	ph.mark("launch")
@@ -891,8 +953,17 @@ func (p *Provisioner) StartEngine(ctx context.Context, opts Options) error {
 					"falling back to the socat transport", "panic", r)
 			}
 		}()
-		p.ensureAgentSecret(ctx, opts)
-		p.startAgent(ctx, opts)
+		if agentVerProbed {
+			p.ensureAgentSecretWithVersion(ctx, opts, agentVer, agentVerErr)
+		} else {
+			p.ensureAgentSecret(ctx, opts)
+		}
+		p.startAgent(ctx, opts, hostAccessActive)
+		if !hostAccessActive && (!hostAccessWanted || hostAccessSetupOK) {
+			// Restart our own agent without -host-access first, then remove the
+			// shared address and rule only if no other engine's agent is listening.
+			p.applyHostAccess(ctx, opts, false)
+		}
 	}()
 	waitForAgent := func() {
 		<-agentDone
@@ -1063,20 +1134,45 @@ var agentBinaries = []string{"skrog-agent", "hawser-agent"}
 // the agent (which runs in-distro and connects to dockerd's real socket
 // there), so binding the agent to the same constant keeps the two from
 // silently diverging.
-func agentStartCmd() string {
+func agentArgs(bin string, hostAccess bool) string {
+	args := "-socket " + EngineSocket + " -secret-file " + DistroAgentSecret
+	if hostAccess && bin == "skrog-agent" {
+		args += " -host-access " + HostAccessListenAddr
+	}
+	return args
+}
+
+func agentStartCmd(hostAccess bool) string {
 	var b strings.Builder
 	for _, bin := range agentBinaries {
+		args := agentArgs(bin, hostAccess)
+		// If the agent is already running with the exact desired flags, leave
+		// it alone. If it is running with different flags (for example,
+		// network.host-access was toggled), stop it and wait for it to release
+		// its vsock port before launching the replacement.
 		fmt.Fprintf(&b, "if command -v %s >/dev/null 2>&1; then "+
-			"pgrep -x %s >/dev/null 2>&1 && exit 0; "+
-			"exec %s -socket %s -secret-file %s >>/var/log/%s.log 2>&1; fi; ",
-			bin, bin, bin, EngineSocket, DistroAgentSecret, bin)
+			"pids=$(pgrep -x %s 2>/dev/null || true); "+
+			"if [ -n \"$pids\" ]; then "+
+			"match=1; "+
+			"for pid in $pids; do "+
+			"cmd=$(tr '\\0' ' ' < /proc/$pid/cmdline 2>/dev/null || true); "+
+			"cmd=${cmd%% }; "+
+			"case \"$cmd\" in \"%s %s\"|*\"/%s %s\") ;; *) match=0 ;; esac; "+
+			"done; "+
+			"[ \"$match\" = 1 ] && exit 0; "+
+			"kill $pids 2>/dev/null || true; "+
+			"i=0; while pgrep -x %s >/dev/null 2>&1 && [ \"$i\" -lt 20 ]; do sleep 0.1 2>/dev/null || sleep 1; i=$((i+1)); done; "+
+			"pkill -9 -x %s 2>/dev/null || true; "+
+			"fi; "+
+			"exec %s %s >>/var/log/%s.log 2>&1; fi; ",
+			bin, bin, bin, args, bin, args, bin, bin, bin, args, bin)
 	}
 	b.WriteString("exit 0")
 	return b.String()
 }
 
-func (p *Provisioner) startAgent(ctx context.Context, opts Options) {
-	if _, err := p.wsl().Start(ctx, opts.Distro, "root", "sh", "-c", agentStartCmd()); err != nil {
+func (p *Provisioner) startAgent(ctx context.Context, opts Options, hostAccess bool) {
+	if _, err := p.wsl().Start(ctx, opts.Distro, "root", "sh", "-c", agentStartCmd(hostAccess)); err != nil {
 		p.logger().Debug("agent not started", "error", err)
 	}
 }
@@ -1125,11 +1221,23 @@ const agentSecretScript = `f=` + DistroAgentSecret + `; ` +
 // answer the unauthenticated handshake, which a secret-holding host refuses as
 // a downgrade — so against such a rootfs we provision no secret and remove any
 // stale one, keeping the vsock path working rather than forcing socat.
-func (p *Provisioner) ensureAgentSecret(ctx context.Context, opts Options) {
-	hostPath := AgentSecretPath(opts.StateDir)
-
+func (p *Provisioner) probeAgentVersion(ctx context.Context, opts Options) (int, error) {
 	ver, err := p.wsl().Exec(ctx, opts.Distro, "root", "sh", "-c",
 		"skrog-agent -version 2>/dev/null || hawser-agent -version 2>/dev/null || true")
+	if err != nil {
+		return 0, err
+	}
+	return parseAgentVersion(ver), nil
+}
+
+func (p *Provisioner) ensureAgentSecret(ctx context.Context, opts Options) {
+	ver, err := p.probeAgentVersion(ctx, opts)
+	p.ensureAgentSecretWithVersion(ctx, opts, ver, err)
+}
+
+func (p *Provisioner) ensureAgentSecretWithVersion(ctx context.Context, opts Options, agentVer int, err error) {
+	hostPath := AgentSecretPath(opts.StateDir)
+
 	if err != nil {
 		// The probe did not run -- WSL could not start the distro, say. That
 		// is no evidence about the agent, and removing the secret on it cost
@@ -1138,7 +1246,7 @@ func (p *Provisioner) ensureAgentSecret(ctx context.Context, opts Options) {
 		p.logger().Debug("agent version probe failed; leaving the agent secret as it is", "error", err)
 		return
 	}
-	if !strings.Contains(ver, "skrog-agent/2") && !strings.Contains(ver, "hawser-agent/2") {
+	if agentVer < 2 {
 		// No auth-capable agent: ensure the host holds no secret, so the
 		// dialer uses the v1 handshake this agent understands.
 		os.Remove(hostPath)
@@ -1170,6 +1278,23 @@ func (p *Provisioner) ensureAgentSecret(ctx context.Context, opts Options) {
 		os.Remove(tmp)
 		p.logger().Debug("cannot commit host agent secret", "error", err)
 	}
+}
+
+// parseAgentVersion extracts the integer protocol version from `skrog-agent -version`
+// (or legacy `hawser-agent -version`) output such as "skrog-agent/3". Returns 0 if
+// the output does not identify a known agent.
+func parseAgentVersion(ver string) int {
+	for _, line := range strings.Split(ver, "\n") {
+		line = strings.TrimSpace(line)
+		for _, prefix := range []string{"skrog-agent/", "hawser-agent/"} {
+			if rest, ok := strings.CutPrefix(line, prefix); ok {
+				if n, err := strconv.Atoi(rest); err == nil && n > 0 {
+					return n
+				}
+			}
+		}
+	}
+	return 0
 }
 
 // enginePing asks dockerd itself, over its socket, using only what the rootfs
@@ -1523,7 +1648,9 @@ func (p *Provisioner) EngineRunningErr(ctx context.Context, opts Options) (bool,
 // distro on the machine, including Docker Desktop's and the user's own, and is
 // never called (PLAN §02; the coexistence note on #35).
 func (p *Provisioner) StopEngine(ctx context.Context, opts Options) error {
+	rawStateDir := opts.StateDir
 	opts = opts.withDefaults()
+	p.setHostAccessActive(rawStateDir, false)
 
 	// Emulation handlers go BEFORE the distro does, and unconditionally (#462).
 	//

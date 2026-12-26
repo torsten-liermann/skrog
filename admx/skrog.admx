@@ -30,6 +30,16 @@
         </enum>
       </elements>
     </policy>
+    <policy name="Locked_network_host_access" class="Machine" displayName="$(string.Locked_network_host_access)" explainText="$(string.Locked_network_host_access_Explain)" presentation="$(presentation.Locked_network_host_access)" key="Software\Policies\Skrog\Config\Locked">
+      <parentCategory ref="Locked" />
+      <supportedOn ref="SUPPORTED_Skrog_0_17" />
+      <elements>
+        <enum id="value" valueName="network.host-access" required="true">
+          <item displayName="$(string.Choice_On)"><value><string>on</string></value></item>
+          <item displayName="$(string.Choice_Off)"><value><string>off</string></value></item>
+        </enum>
+      </elements>
+    </policy>
     <policy name="Locked_install_verify_signature" class="Machine" displayName="$(string.Locked_install_verify_signature)" explainText="$(string.Locked_install_verify_signature_Explain)" presentation="$(presentation.Locked_install_verify_signature)" key="Software\Policies\Skrog\Config\Locked">
       <parentCategory ref="Locked" />
       <supportedOn ref="SUPPORTED_Skrog_0_17" />
@@ -166,6 +176,16 @@
         <enum id="value" valueName="network.publish-scope" required="true">
           <item displayName="$(string.Choice_Loopback)"><value><string>loopback</string></value></item>
           <item displayName="$(string.Choice_Lan)"><value><string>lan</string></value></item>
+        </enum>
+      </elements>
+    </policy>
+    <policy name="Defaults_network_host_access" class="Machine" displayName="$(string.Defaults_network_host_access)" explainText="$(string.Defaults_network_host_access_Explain)" presentation="$(presentation.Defaults_network_host_access)" key="Software\Policies\Skrog\Config\Defaults">
+      <parentCategory ref="Defaults" />
+      <supportedOn ref="SUPPORTED_Skrog_0_17" />
+      <elements>
+        <enum id="value" valueName="network.host-access" required="true">
+          <item displayName="$(string.Choice_On)"><value><string>on</string></value></item>
+          <item displayName="$(string.Choice_Off)"><value><string>off</string></value></item>
         </enum>
       </elements>
     </policy>

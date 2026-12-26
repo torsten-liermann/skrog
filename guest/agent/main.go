@@ -22,6 +22,7 @@ import (
 	"io"
 	"log"
 	"net"
+	"net/netip"
 	"os"
 	"strings"
 	"time"
@@ -31,11 +32,9 @@ import (
 )
 
 // Identity is what the handshake reports; the host logs it and gates features
-// on it. Bumped to /2 with mutual-auth support (#81): the host provisions and
-// requires the shared secret only against a /2 agent, so an older /1 rootfs
-// keeps working over the unauthenticated handshake instead of being refused as
-// a downgrade.
-const Identity = "skrog-agent/2"
+// on it. Bumped to /2 with mutual-auth support (#81) and to /3 with the
+// host.docker.internal reverse channel (keeping all /2 capabilities).
+const Identity = "skrog-agent/3"
 
 // SecretFile is where install writes the per-install auth secret (#81),
 // root-readable only. Absent on a rootfs that predates auth: the agent then
@@ -44,10 +43,12 @@ const SecretFile = "/etc/skrog/agent-secret"
 
 func main() {
 	var (
-		version    = flag.Bool("version", false, "print the agent identity and exit")
-		port       = flag.Uint("port", uint(vsockproto.Port), "vsock port to listen on")
-		socket     = flag.String("socket", "/var/run/docker.sock", "engine socket to relay to")
-		secretFile = flag.String("secret-file", SecretFile, "per-install auth secret (empty file disables auth)")
+		version        = flag.Bool("version", false, "print the agent identity and exit")
+		port           = flag.Uint("port", uint(vsockproto.Port), "vsock port to listen on")
+		socket         = flag.String("socket", "/var/run/docker.sock", "engine socket to relay to")
+		secretFile     = flag.String("secret-file", SecretFile, "per-install auth secret (empty file disables auth)")
+		hostAccessFlag = flag.String("host-access", "", "TCP address for host.docker.internal redirect listener (empty disables)")
+		hostAccessPort = flag.Uint("host-access-port", uint(vsockproto.HostAccessPort), "vsock port for host.docker.internal connections")
 	)
 	flag.Parse()
 	if *version {
@@ -55,6 +56,15 @@ func main() {
 		return
 	}
 	log.SetFlags(log.LstdFlags | log.LUTC)
+
+	var hostAccessAddr netip.AddrPort
+	if *hostAccessFlag != "" {
+		var err error
+		hostAccessAddr, err = parseHostAccessAddr(*hostAccessFlag)
+		if err != nil {
+			log.Fatalf("skrog-agent: invalid -host-access %q: %v", *hostAccessFlag, err)
+		}
+	}
 
 	// Missing secret is not fatal: an older provisioning has none, and the
 	// agent must still serve (unauthenticated, as before #81).
@@ -66,24 +76,77 @@ func main() {
 		log.Printf("no auth secret at %s; serving the v1 (unauthenticated) handshake", *secretFile)
 	}
 
-	if err := run(uint32(*port), *socket, secret); err != nil {
+	if err := run(uint32(*port), *socket, secret, hostAccessAddr, uint32(*hostAccessPort)); err != nil {
 		log.Fatalf("skrog-agent: %v", err)
 	}
 }
 
-func run(port uint32, socket, secret string) error {
-	fd, err := unix.Socket(unix.AF_VSOCK, unix.SOCK_STREAM|unix.SOCK_CLOEXEC, 0)
+func run(port uint32, socket, secret string, hostAccessAddr netip.AddrPort, hostAccessPort uint32) error {
+	fd, err := listenVsock(port)
 	if err != nil {
-		return fmt.Errorf("socket(AF_VSOCK): %w", err)
-	}
-	if err := unix.Bind(fd, &unix.SockaddrVM{CID: unix.VMADDR_CID_ANY, Port: port}); err != nil {
-		return fmt.Errorf("bind(vsock:%d): %w", port, err)
-	}
-	if err := unix.Listen(fd, 32); err != nil {
-		return fmt.Errorf("listen: %w", err)
+		return err
 	}
 	log.Printf("%s listening on vsock port %d, relaying to %s", Identity, port, socket)
 
+	if hostAccessAddr.IsValid() {
+		startHostAccess(hostAccessAddr, hostAccessPort, secret)
+	}
+
+	return serveVsock(fd, func(conn *vsockConn) {
+		serve(conn, socket, secret)
+	})
+}
+
+func startHostAccess(listenAddr netip.AddrPort, vsockPort uint32, secret string) {
+	if secret == "" {
+		log.Printf("host-access disabled: a shared auth secret is required")
+		return
+	}
+	haFD, err := listenVsock(vsockPort)
+	if err != nil {
+		log.Printf("host-access disabled: %v", err)
+		return
+	}
+	tcpLn, err := net.Listen("tcp4", listenAddr.String())
+	if err != nil {
+		unix.Close(haFD)
+		log.Printf("host-access disabled: listen(%s): %v", listenAddr, err)
+		return
+	}
+	ha := newHostAccess(Identity, secret, listenAddr)
+	log.Printf("%s host-access listening on tcp %s and vsock port %d", Identity, listenAddr, vsockPort)
+
+	go func() {
+		if err := serveVsock(haFD, func(conn *vsockConn) {
+			ha.handleVsock(conn)
+		}); err != nil {
+			log.Printf("host-access vsock listener stopped: %v", err)
+		}
+	}()
+	go func() {
+		if err := ha.serveTCP(tcpLn); err != nil && !ignorable(err) {
+			log.Printf("host-access tcp listener stopped: %v", err)
+		}
+	}()
+}
+
+func listenVsock(port uint32) (int, error) {
+	fd, err := unix.Socket(unix.AF_VSOCK, unix.SOCK_STREAM|unix.SOCK_CLOEXEC, 0)
+	if err != nil {
+		return -1, fmt.Errorf("socket(AF_VSOCK): %w", err)
+	}
+	if err := unix.Bind(fd, &unix.SockaddrVM{CID: unix.VMADDR_CID_ANY, Port: port}); err != nil {
+		unix.Close(fd)
+		return -1, fmt.Errorf("bind(vsock:%d): %w", port, err)
+	}
+	if err := unix.Listen(fd, 32); err != nil {
+		unix.Close(fd)
+		return -1, fmt.Errorf("listen(vsock:%d): %w", port, err)
+	}
+	return fd, nil
+}
+
+func serveVsock(fd int, handle func(*vsockConn)) error {
 	for {
 		cfd, peer, err := unix.Accept4(fd, unix.SOCK_CLOEXEC)
 		if err != nil {
@@ -114,7 +177,7 @@ func run(port uint32, socket, secret string) error {
 			unix.Close(cfd)
 			continue
 		}
-		go serve(conn, socket, secret)
+		go handle(conn)
 	}
 }
 
