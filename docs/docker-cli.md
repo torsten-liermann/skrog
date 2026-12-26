@@ -66,6 +66,22 @@ and says what will actually move it:
 Pass `--no-path` to install the tools without touching PATH (you add the directory
 yourself).
 
+### Credential store
+
+When `skrog cli install` installs `docker-credential-wincred`, it sets
+`"credsStore": "wincred"` in `~/.docker/config.json` (honoring `DOCKER_CONFIG`)
+if no `credsStore` is configured yet and no plain-text credentials are stored
+under `"auths"`, so `docker login` stores registry passwords in Windows
+Credential Manager instead of base64-encoded in `config.json`. Any existing
+`credsStore` value is left untouched, as is an unreadable or invalid
+`config.json` (reported as a warning).
+
+If `config.json` already contains plain-text credentials under `"auths"` with
+no `credsStore`, `skrog cli install` leaves the file untouched so existing
+registry logins keep working, and prints a notice instead. To move those
+credentials into Windows Credential Manager, add `"credsStore": "wincred"` to
+`config.json` and run `docker login` again for each registry.
+
 ## Building with a private dependency: `docker build --ssh`
 
 `docker build --ssh default` works against Skrog, and Skrog does nothing to make
@@ -245,9 +261,12 @@ Inc.
 skrog cli uninstall
 ```
 
-removes the bundled tools and takes the `bin` directory back off your PATH. (Plain
-`skrog uninstall` removes the engine but keeps the CLI bundle, so you can keep the
-CLI while reinstalling the engine; `skrog uninstall --purge` removes both.)
+removes the bundled tools and takes the `bin` directory back off your PATH. If
+`config.json` still has `"credsStore": "wincred"` and no other
+`docker-credential-wincred` is on PATH, that entry is removed too so `docker` is
+not left pointing at a missing helper. (Plain `skrog uninstall` removes the
+engine but keeps the CLI bundle, so you can keep the CLI while reinstalling the
+engine; `skrog uninstall --purge` removes both.)
 
 ## Architecture note: where each binary comes from
 

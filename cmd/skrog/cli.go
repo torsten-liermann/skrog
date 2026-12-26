@@ -1,8 +1,10 @@
 package main
 
 import (
+	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -68,6 +70,7 @@ nothing is fetched as "latest".
 The docker CLI and the credential helper go in the bin/ directory under the
 state dir (added to your user PATH unless --no-path); the plugins go in
 docker's cli-plugins directory so `+"`docker compose`"+`, `+"`docker buildx`"+` and `+"`docker model`"+` work.
+If docker's config.json has no credsStore or existing plain-text logins, credsStore is set to "wincred".
 
 Exit codes: 0 ok, %d error, %d usage.
 
@@ -130,6 +133,7 @@ flags:
 		fmt.Printf("\nAdd this directory to your PATH to use the bundled docker:\n  %s\n", binDir)
 	}
 
+	configureCredStore(os.Stdout, os.Stderr, res.Installed, "")
 	warnIfShadowed(binDir)
 	fmt.Printf("\nVerify in a new terminal:  docker version   docker compose version   docker buildx version   docker model version\n")
 	return exitOK
@@ -229,34 +233,130 @@ func runCLIUninstall(args []string) int {
 	return exitOK
 }
 
+type cliBundleRemoval struct {
+	out            io.Writer
+	errOut         io.Writer
+	pluginDir      string
+	configPath     string
+	removeFromPath func(string) (bool, error)
+	removeAll      func(string) error
+	lookPath       func(string) (string, error)
+}
+
 // removeCLIBundle undoes `skrog cli install`: the plugins it placed, its PATH
 // entry and its bin dir. Shared with `skrog uninstall --purge` (#577), which
 // must not delete bin/ and leave a PATH entry pointing at nothing.
 func removeCLIBundle(stateDir string) error {
+	return removeCLIBundleWith(stateDir, cliBundleRemoval{
+		out:            os.Stdout,
+		errOut:         os.Stderr,
+		pluginDir:      cliPluginDir(),
+		removeFromPath: dockercli.RemoveFromUserPath,
+		removeAll:      os.RemoveAll,
+		lookPath:       exec.LookPath,
+	})
+}
+
+func removeCLIBundleWith(stateDir string, deps cliBundleRemoval) error {
 	binDir := cliBinDir(stateDir)
-	pluginDir := cliPluginDir()
 
 	m, _ := dockercli.Load()
 
+	// Check before removing binDir so `skrog uninstall --purge` does not touch
+	// credsStore on machines where `skrog cli install` was never run.
+	helperPath := bundledHelperPath(m, binDir)
+	_, err := os.Stat(helperPath)
+	hadHelper := err == nil
+
 	// Remove the plugins we placed (leave any the user put there themselves).
-	if m != nil && pluginDir != "" {
+	if m != nil && deps.pluginDir != "" {
 		for _, c := range m.Components {
 			if c.Role == dockercli.RolePlugin {
-				os.Remove(filepath.Join(pluginDir, c.Target))
+				os.Remove(filepath.Join(deps.pluginDir, c.Target))
 			}
 		}
 	}
 	// Take our bin dir off PATH, then remove it.
-	if removed, err := dockercli.RemoveFromUserPath(binDir); err != nil {
-		fmt.Fprintf(os.Stderr, "skrog: could not update PATH: %v\n", err)
+	if removed, err := deps.removeFromPath(binDir); err != nil {
+		fmt.Fprintf(deps.errOut, "skrog: could not update PATH: %v\n", err)
 	} else if removed {
-		fmt.Printf("Removed from user PATH: %s\n", binDir)
+		fmt.Fprintf(deps.out, "Removed from user PATH: %s\n", binDir)
 	}
-	if err := os.RemoveAll(binDir); err != nil {
-		fmt.Fprintf(os.Stderr, "skrog: removing %s: %v\n", binDir, err)
-		return err
+	removeErr := deps.removeAll(binDir)
+	if removeErr != nil {
+		fmt.Fprintf(deps.errOut, "skrog: removing %s: %v\n", binDir, removeErr)
 	}
-	return nil
+	// Even if RemoveAll fails partway through (e.g. docker.exe still running),
+	// clear credsStore when the helper itself is already gone; a retry will no
+	// longer see it and would leave credsStore pointing at a missing binary.
+	helperGone := hadHelper
+	if helperGone && removeErr != nil {
+		_, statErr := os.Stat(helperPath)
+		helperGone = errors.Is(statErr, os.ErrNotExist)
+	}
+	unconfigureCredStore(deps.out, deps.errOut, helperGone, deps.configPath, deps.lookPath)
+	return removeErr
+}
+
+func hasInstalledHelper(installed []dockercli.InstalledTool) bool {
+	for _, t := range installed {
+		if t.Role == dockercli.RoleHelper && t.Name == dockercli.CredStoreName {
+			return true
+		}
+	}
+	return false
+}
+
+func bundledHelperPath(m *dockercli.Manifest, binDir string) string {
+	target := dockercli.CredHelperBinary + ".exe"
+	if m != nil {
+		if c, err := m.Component(dockercli.CredStoreName); err == nil && c.Target != "" {
+			target = c.Target
+		}
+	}
+	return filepath.Join(binDir, target)
+}
+
+func configureCredStore(out, errOut io.Writer, installed []dockercli.InstalledTool, configPath string) {
+	if !hasInstalledHelper(installed) {
+		return
+	}
+	res, err := dockercli.EnsureCredStore(configPath)
+	switch {
+	case err != nil:
+		target := res.Path
+		if target == "" {
+			target = "docker config.json"
+		}
+		fmt.Fprintf(errOut, "\nskrog: warning: could not update %s (%v); leaving it untouched.\n",
+			target, err)
+	case res.Changed:
+		fmt.Fprintf(out, "\nConfigured \"credsStore\": %q in %s\n",
+			dockercli.CredStoreName, res.Path)
+	case res.HasPlaintextAuths:
+		fmt.Fprintf(out, "\nNote: the registry passwords in %s are stored unencrypted; leaving it untouched.\n"+
+			"      To move them to Windows Credential Manager, add \"credsStore\": %q to that file and run `docker login` again for each registry.\n",
+			res.Path, dockercli.CredStoreName)
+	}
+}
+
+func unconfigureCredStore(out, errOut io.Writer, hadHelper bool, configPath string, lookPath func(string) (string, error)) {
+	if !hadHelper {
+		return
+	}
+	res, err := dockercli.RemoveCredStore(configPath, lookPath)
+	switch {
+	case err != nil:
+		target := res.Path
+		if target == "" {
+			target = "docker config.json"
+		}
+		fmt.Fprintf(errOut, "skrog: warning: could not update %s (%v); leaving it untouched.\n",
+			target, err)
+	case res.Changed:
+		fmt.Fprintf(out, "Removed \"credsStore\": %q from %s\n",
+			dockercli.CredStoreName, res.Path)
+	}
 }
 
 // warnIfShadowed notes when the docker that resolves on PATH is NOT the one we
