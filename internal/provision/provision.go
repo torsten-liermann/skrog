@@ -1518,32 +1518,166 @@ func (p *Provisioner) EngineRunningErr(ctx context.Context, opts Options) (bool,
 	return p.engineRunning(ctx, opts.withDefaults())
 }
 
-// StopEngine terminates the engine's own distro — and nothing else. This is
+const (
+	// dockerdPidFile is where dockerd records its PID inside the distro.
+	dockerdPidFile = "/var/run/docker.pid"
+
+	// distroCheckTimeout bounds the DistroRunning listing in StopEngine so a
+	// wedged wslservice cannot block Terminate indefinitely.
+	distroCheckTimeout = 10 * time.Second
+
+	// dockerdStopTimeout bounds how long StopEngine waits for dockerd to exit
+	// after SIGTERM before terminating the distro anyway. dockerd's default
+	// container shutdown timeout is 15 s, so 30 s leaves room for containerd
+	// teardown and wsl.exe round-trip overhead.
+	dockerdStopTimeout = 30 * time.Second
+
+	// removeEmulationTimeout bounds RemoveEmulation during StopEngine so a
+	// wedged distro cannot block Terminate indefinitely.
+	removeEmulationTimeout = 5 * time.Second
+
+	// terminateReserve keeps part of a caller's context deadline for Terminate
+	// even when pre-terminate steps exhaust their budget. It also bounds the
+	// fallback Terminate call when the caller's context is cancelled during
+	// the graceful wait.
+	terminateReserve = 5 * time.Second
+)
+
+// dockerdStopScript asks dockerd to shut down cleanly with SIGTERM and waits
+// until it exits. The rootfs is Alpine with busybox sh and no systemd, so it
+// reads the pid file and verifies /proc/<pid>/comm before signalling: a stale
+// pid file from a crash must not signal an unrelated process that reused the
+// pid. Re-checking /proc/<pid>/comm in the loop ends the wait as soon as
+// dockerd is gone rather than sleeping a fixed duration.
+const dockerdStopScript = `pid=$(cat ` + dockerdPidFile + ` 2>/dev/null) || exit 0; ` +
+	`case "$pid" in ''|0|*[!0-9]*) exit 0 ;; esac; ` +
+	`[ "$(cat /proc/$pid/comm 2>/dev/null)" = "dockerd" ] || exit 0; ` +
+	`kill -TERM "$pid" 2>/dev/null || exit 0; ` +
+	`while [ "$(cat /proc/$pid/comm 2>/dev/null)" = "dockerd" ]; do ` +
+	`sleep 0.2 2>/dev/null || sleep 1; ` +
+	`done`
+
+// preTerminateBudget returns how much time a pre-Terminate step may spend,
+// capped at max and leaving reserve for Terminate when ctx carries a deadline.
+// When less than 2*reserve remains, the remaining time is split evenly so both
+// the step and Terminate get a chance. Returns 0 when ctx has no time left.
+func preTerminateBudget(ctx context.Context, max, reserve time.Duration) time.Duration {
+	if ctx.Err() != nil {
+		return 0
+	}
+	deadline, ok := ctx.Deadline()
+	if !ok {
+		return max
+	}
+	remaining := time.Until(deadline)
+	if remaining <= 0 {
+		return 0
+	}
+	if remaining <= 2*reserve {
+		reserve = remaining / 2
+	}
+	budget := remaining - reserve
+	if budget > max {
+		return max
+	}
+	return budget
+}
+
+// stopDockerd sends SIGTERM to dockerd inside an already-running distro and
+// waits until it exits or the bounded timeout elapses. Best-effort: failures
+// and timeouts are logged so StopEngine still proceeds to Terminate.
+func (p *Provisioner) stopDockerd(ctx context.Context, opts Options) {
+	budget := preTerminateBudget(ctx, dockerdStopTimeout, terminateReserve)
+	if budget <= 0 {
+		p.logger().Warn("no time left to stop dockerd cleanly; terminating distro anyway",
+			"distro", opts.Distro)
+		return
+	}
+
+	p.logger().Info("stopping dockerd", "distro", opts.Distro)
+	stopCtx, cancel := context.WithTimeout(ctx, budget)
+	defer cancel()
+
+	if _, err := p.wsl().Exec(stopCtx, opts.Distro, "root", "sh", "-c", dockerdStopScript); err != nil {
+		if errors.Is(stopCtx.Err(), context.DeadlineExceeded) || errors.Is(err, context.DeadlineExceeded) {
+			p.logger().Warn("dockerd did not exit in time; terminating distro anyway",
+				"distro", opts.Distro, "timeout", budget.Round(time.Millisecond))
+		} else {
+			p.logger().Warn("could not stop dockerd cleanly; terminating distro anyway",
+				"distro", opts.Distro, "error", err)
+		}
+	}
+}
+
+// StopEngine asks dockerd to shut down cleanly, removes emulation handlers,
+// and then terminates the engine's own distro — and nothing else. This is
 // the only stop primitive Skrog has on purpose: `wsl --shutdown` stops every
 // distro on the machine, including Docker Desktop's and the user's own, and is
 // never called (PLAN §02; the coexistence note on #35).
 func (p *Provisioner) StopEngine(ctx context.Context, opts Options) error {
 	opts = opts.withDefaults()
 
-	// Emulation handlers go BEFORE the distro does, and unconditionally (#462).
-	//
-	// Before, because they are kernel state: terminating the distro does not
-	// clear them, and with the F flag the interpreter is already loaded into
-	// the kernel, so they keep working with nothing behind them. Once the
-	// distro is gone there is nowhere left to run the deregistration from.
-	//
-	// Unconditionally, rather than only when emulation is configured, because
-	// the case that matters is the one where it is NOT: someone who turns the
-	// key off and stops the engine should get their kernel back. Checking the
-	// current setting would clean up in every case except that one.
-	//
-	// The cost is one wsl round trip on stop. #398 is about how long START
-	// takes; nobody is waiting on a stop, and the alternative is leaving a
-	// machine-wide change behind after Skrog stopped running.
-	p.RemoveEmulation(ctx, opts)
+	// Only exec into a running distro: wsl.exe boots a stopped distro to run
+	// any command (#82), which would wake the VM just to terminate it again.
+	// Bound the listing too: a wedged wslservice must not block Terminate
+	// forever when the caller passed context.Background(). When the listing
+	// fails or times out we cannot tell, so skip in-distro steps and go
+	// straight to Terminate.
+	var running bool
+	if budget := preTerminateBudget(ctx, distroCheckTimeout, terminateReserve); budget > 0 {
+		lctx, cancel := context.WithTimeout(ctx, budget)
+		var err error
+		running, err = p.DistroRunning(lctx, opts)
+		timedOut := err != nil && (errors.Is(lctx.Err(), context.DeadlineExceeded) || errors.Is(err, context.DeadlineExceeded))
+		cancel()
+		if timedOut {
+			p.logger().Warn("checking whether distro is running timed out; terminating distro anyway",
+				"distro", opts.Distro, "timeout", budget.Round(time.Millisecond))
+		} else if err != nil {
+			p.logger().Debug("could not check whether distro is running; skipping graceful dockerd stop",
+				"distro", opts.Distro, "error", err)
+		}
+	} else {
+		p.logger().Warn("no time left to check distro state; terminating distro anyway",
+			"distro", opts.Distro)
+	}
+
+	if running {
+		// Stop dockerd before removing emulation handlers: running
+		// foreign-architecture containers may still need binfmt_misc while
+		// shutting down.
+		p.stopDockerd(ctx, opts)
+
+		// Emulation handlers go BEFORE the distro does, and unconditionally (#462).
+		//
+		// Before, because they are kernel state: terminating the distro does not
+		// clear them, and with the F flag the interpreter is already loaded into
+		// the kernel, so they keep working with nothing behind them. Once the
+		// distro is gone there is nowhere left to run the deregistration from.
+		//
+		// Unconditionally, rather than only when emulation is configured, because
+		// the case that matters is the one where it is NOT: someone who turns the
+		// key off and stops the engine should get their kernel back. Checking the
+		// current setting would clean up in every case except that one.
+		if budget := preTerminateBudget(ctx, removeEmulationTimeout, terminateReserve); budget > 0 {
+			rctx, cancel := context.WithTimeout(ctx, budget)
+			p.RemoveEmulation(rctx, opts)
+			cancel()
+		}
+	}
 
 	p.logger().Info("terminating distro", "distro", opts.Distro)
-	return p.wsl().Terminate(ctx, opts.Distro)
+	termCtx := ctx
+	if ctx.Err() != nil {
+		// If the caller's context was cancelled during the graceful wait (for
+		// example because the supervisor is shutting down), still terminate the
+		// distro with a short context detached from cancellation so it is not
+		// left running.
+		var cancel context.CancelFunc
+		termCtx, cancel = context.WithTimeout(context.WithoutCancel(ctx), terminateReserve)
+		defer cancel()
+	}
+	return p.wsl().Terminate(termCtx, opts.Distro)
 }
 
 // SaveManifest persists an updated install manifest. Exported for `skrog

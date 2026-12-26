@@ -551,10 +551,20 @@ running, and waits for the engine to answer.
 	return exitError
 }
 
+// defaultStopTimeout is the default --timeout for `skrog stop` and the stop
+// phase of `skrog restart`. It exceeds StopEngine's graceful dockerd shutdown
+// window (30s) plus the distro check, emulation cleanup and terminate reserve.
+const defaultStopTimeout = time.Minute
+
+// stopProbeTimeout bounds the initial EngineRunning check in stopEngine when a
+// supervisor is running, so a wedged wslservice cannot block the fallback
+// StopEngine call indefinitely.
+const stopProbeTimeout = 10 * time.Second
+
 func runStop(args []string) int {
 	fs := flag.NewFlagSet("stop", flag.ContinueOnError)
 	stateDir := fs.String("state-dir", "", "override Skrog's state directory")
-	timeout := fs.Duration("timeout", time.Minute, "how long to wait for the engine to stop")
+	timeout := fs.Duration("timeout", defaultStopTimeout, "how long to wait for the engine to stop")
 	supervisor := fs.Bool("supervisor", false, "also stop the supervisor process itself")
 	fs.Usage = func() {
 		fmt.Fprintf(os.Stderr, `usage: skrog stop [--supervisor]
@@ -578,6 +588,11 @@ watchdog too, or that would relaunch what you just stopped.
 	}
 
 	opts := optsWithResolvedStateDir(provision.Options{StateDir: *stateDir})
+	p := &provision.Provisioner{Logger: cliLogger(false)}
+	return stopEngine(p, opts, *timeout, *supervisor)
+}
+
+func stopEngine(p *provision.Provisioner, opts provision.Options, timeout time.Duration, withSupervisor bool) int {
 	if err := supervise.WriteDesired(opts.StateDir, supervise.DesiredStopped); err != nil {
 		fmt.Fprintf(os.Stderr, "skrog: %v\n", err)
 		return exitError
@@ -586,7 +601,6 @@ watchdog too, or that would relaunch what you just stopped.
 	// claim "idle (wakes on demand)" about an engine that must stay down.
 	supervise.WriteEngineState(opts.StateDir, supervise.EngineActive)
 
-	p := &provision.Provisioner{Logger: cliLogger(false)}
 	target, ok := resolveEngineTarget(p, opts)
 	if !ok {
 		fmt.Fprint(os.Stderr, noInstallMessage(p, opts))
@@ -594,25 +608,30 @@ watchdog too, or that would relaunch what you just stopped.
 	}
 	opts.Distro = target.Distro
 
-	// With no supervisor to do it, stop the engine directly.
-	if !supervise.Held(opts.StateDir) {
+	// With no supervisor to do it, stop the engine directly. Also do so when
+	// a supervisor is running but dockerd is not answering: the supervisor
+	// leaves a down engine alone once desired is stopped, so a distro booted
+	// without dockerd (for example by `skrog config get` or a `wsl -d` shell)
+	// would otherwise stay running until the wait timed out.
+	stopDirect := !supervise.Held(opts.StateDir)
+	if !stopDirect {
+		probeTimeout := stopProbeTimeout
+		if timeout > 0 && timeout < probeTimeout {
+			probeTimeout = timeout
+		}
+		pctx, cancel := context.WithTimeout(context.Background(), probeTimeout)
+		stopDirect = !p.EngineRunning(pctx, opts)
+		cancel()
+	}
+	if stopDirect {
 		if err := p.StopEngine(context.Background(), opts); err != nil {
 			fmt.Fprintf(os.Stderr, "skrog: %v\n", err)
 			return exitError
 		}
 	}
 
-	deadline := time.Now().Add(*timeout)
-	stopped := false
-	for time.Now().Before(deadline) {
-		if !p.EngineRunning(context.Background(), opts) {
-			stopped = true
-			break
-		}
-		time.Sleep(time.Second)
-	}
-	if !stopped {
-		fmt.Fprintf(os.Stderr, "skrog: engine still running after %s\n", *timeout)
+	if !waitForDistroStopped(context.Background(), p, opts, timeout) {
+		fmt.Fprintf(os.Stderr, "skrog: engine still running after %s\n", timeout)
 		return exitError
 	}
 	fmt.Println("engine is stopped (and stays stopped until `skrog start`)")
@@ -624,7 +643,7 @@ watchdog too, or that would relaunch what you just stopped.
 	// turn one sequence into two. And this is the rarer intent by far --
 	// almost everything people want from `stop` is the engine, which is why
 	// the supervisor survives it by default.
-	if *supervisor {
+	if withSupervisor {
 		if !supervise.Held(opts.StateDir) {
 			fmt.Println("no supervisor is running")
 			return exitOK
@@ -639,6 +658,43 @@ watchdog too, or that would relaunch what you just stopped.
 		fmt.Println("supervisor stopped (skrog.exe can be replaced; `skrog start` brings it back)")
 	}
 	return exitOK
+}
+
+// waitForDistroStopped polls DistroRunning until the engine's distro is
+// stopped or timeout elapses. Waiting on the distro rather than EngineRunning
+// avoids reporting success (or ending the supervisor) while dockerd is still
+// shutting down containers: dockerd closes its API listener at the start of
+// its shutdown, so EngineRunning turns false before Terminate runs.
+func waitForDistroStopped(ctx context.Context, p *provision.Provisioner, opts provision.Options, timeout time.Duration) bool {
+	deadline := time.Now().Add(timeout)
+	check := func() bool {
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			return false
+		}
+		pctx, cancel := context.WithTimeout(ctx, remaining)
+		defer cancel()
+		running, err := p.DistroRunning(pctx, opts)
+		return err == nil && !running
+	}
+	for {
+		if check() {
+			return true
+		}
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			return false
+		}
+		wait := time.Second
+		if wait > remaining {
+			wait = remaining
+		}
+		select {
+		case <-ctx.Done():
+			return false
+		case <-time.After(wait):
+		}
+	}
 }
 
 // restartPollInterval is how often the supervisor looks for a restart
