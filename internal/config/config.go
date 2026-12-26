@@ -433,7 +433,7 @@ var validators = map[string]func(string) (string, error){
 	KeyAudit:              validateOnOff,
 	KeyAuditEventLog:      validateOnOff,
 	KeyProxy:              validateProxy,
-	KeyNoProxy:            func(v string) (string, error) { return strings.TrimSpace(v), nil },
+	KeyNoProxy:            validateNoProxy,
 	KeyImportHostCAs:      validateOnOff,
 	KeyPublishScope:       validatePublishScope,
 	KeyGPU:                validateOnOff,
@@ -459,6 +459,9 @@ var validators = map[string]func(string) (string, error){
 
 // validateProxy accepts an http(s) URL, or empty to clear.
 func validateProxy(v string) (string, error) {
+	if strings.ContainsAny(v, "\r\n\x00") {
+		return "", errors.New("proxy URL must not contain line breaks or NUL bytes")
+	}
 	v = strings.TrimSpace(v)
 	if v == "" {
 		return "", nil
@@ -470,6 +473,14 @@ func validateProxy(v string) (string, error) {
 		return "", fmt.Errorf("%q must be an http:// or https:// URL, or %q to follow Windows", v, ProxySystem)
 	}
 	return v, nil
+}
+
+// validateNoProxy accepts a comma-separated bypass list, or empty to clear.
+func validateNoProxy(v string) (string, error) {
+	if strings.ContainsAny(v, "\r\n\x00") {
+		return "", errors.New("no-proxy list must not contain line breaks or NUL bytes")
+	}
+	return strings.TrimSpace(v), nil
 }
 
 // ProxySystem as network.proxy makes the engine follow the Windows proxy

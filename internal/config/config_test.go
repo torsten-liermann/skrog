@@ -155,3 +155,33 @@ func TestProxyAcceptsSystem(t *testing.T) {
 		t.Errorf("a bare host:port should be refused with a hint at %q; got %v", ProxySystem, err)
 	}
 }
+
+func TestProxyRejectsLineBreaksAndNUL(t *testing.T) {
+	dir := t.TempDir()
+	for _, bad := range []string{
+		"http://px:8080\nexport FOO=1",
+		"http://px:8080\r",
+		"http://px:8080\x00",
+	} {
+		if err := Set(dir, KeyProxy, bad); err == nil {
+			t.Errorf("Set(%s, %q) accepted", KeyProxy, bad)
+		}
+	}
+	for _, bad := range []string{
+		"internal.corp\nexport FOO=1",
+		"internal.corp\r",
+		"internal.corp\x00",
+	} {
+		if err := Set(dir, KeyNoProxy, bad); err == nil {
+			t.Errorf("Set(%s, %q) accepted", KeyNoProxy, bad)
+		}
+	}
+	// Shell metacharacters in credentials stay allowed and round-trip verbatim.
+	wantProxy := "http://user:p$ss'w`rd$(1)@proxy.corp:8080"
+	if err := Set(dir, KeyProxy, wantProxy); err != nil {
+		t.Fatalf("Set(%s): %v", KeyProxy, err)
+	}
+	if c, err := Load(dir); err != nil || c.Proxy != wantProxy {
+		t.Errorf("Load Proxy = %q (%v), want %q", c.Proxy, err, wantProxy)
+	}
+}
