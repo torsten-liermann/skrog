@@ -197,8 +197,9 @@ would be trivially bypassed.
 
 **`allow-bind-sources` matches path prefixes at a boundary.** `C:\work` allows
 `C:\work\proj` but not `C:\workshop`. Case and separators do not matter, so
-`c:/work` is the same root. **Named volumes are not binds** — `-v myvol:/data`
-carries only a name at create time, so this rule does not apply to it.
+`c:/work` and the MSYS / Git Bash spelling `//c/work` are the same root. **Named
+volumes are not binds** — `-v myvol:/data` carries only a name at create time,
+so this rule does not apply to it.
 
 **From a `wsl-integrate` distro, the distro's own paths are judged as
 `\\wsl.localhost\<distro>\...`** (#656). `docker run -v ~/proj:/src` in Ubuntu
@@ -286,7 +287,9 @@ under `/proc` or the `/dev/fd` and `/dev/std*` links into it, because
 does not follow symlinks, so a container that can write to an engine-distro
 path could plant a link there for a later one to mount; `allow-bind-sources`,
 which refuses engine-distro paths outright, closes that. A Windows named pipe
-counts, because the bridge mounts the engine socket for it
+and the double-slash socket spellings (`//var/run/docker.sock`,
+`//run/docker.sock`, used by Testcontainers for Java) count, because the bridge
+mounts the engine socket for them
 ([#164](https://github.com/wslkit/skrog/issues/164)). So do volumes whose
 `device` is one of those paths, whether made with `docker volume create` or by
 a `--mount type=volume` with `volume-opt`. Testcontainers needs the socket for

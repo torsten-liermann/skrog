@@ -81,4 +81,13 @@ func TestDistroRootIsNotTheEngineSocket(t *testing.T) {
 	if resp := createFrom(t, addr, "", `{"Image":"alpine","HostConfig":{"Binds":["/:/host"]}}`); !strings.Contains(resp, "403") {
 		t.Errorf("the engine's root from Windows was allowed: %q", resp)
 	}
+	for _, body := range []string{
+		`{"Image":"testcontainers/ryuk:0.11.0","HostConfig":{"Binds":["//var/run/docker.sock:/var/run/docker.sock:rw"]}}`,
+		`{"Image":"testcontainers/ryuk:0.11.0","HostConfig":{"Binds":["//run/docker.sock:/var/run/docker.sock:rw"]}}`,
+		`{"Image":"testcontainers/ryuk:0.11.0","HostConfig":{"Mounts":[{"Type":"bind","Source":"//var/run/docker.sock","Target":"/var/run/docker.sock"}]}}`,
+	} {
+		if resp := createFrom(t, addr, "", body); !strings.Contains(resp, "403") {
+			t.Errorf("double-slash engine socket %s was not denied with 403: %q", body, resp)
+		}
+	}
 }

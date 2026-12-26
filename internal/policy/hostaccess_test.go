@@ -116,6 +116,14 @@ func TestDenyEngineSocket(t *testing.T) {
 			// A named pipe is the engine socket once the bridge rewrites it (#164).
 			`{"HostConfig":{"Binds":["//./pipe/docker_engine:/var/run/docker.sock"]}}`,
 			`{"HostConfig":{"Binds":["\\\\.\\pipe\\skrog_engine:/var/run/docker.sock"]}}`,
+			// Double-slash socket spellings (Testcontainers for Java) map to the
+			// engine socket too, so they must not bypass deny-engine-socket.
+			`{"HostConfig":{"Binds":["//var/run/docker.sock:/var/run/docker.sock:rw"]}}`,
+			`{"HostConfig":{"Binds":["//run/docker.sock:/var/run/docker.sock:rw"]}}`,
+			`{"HostConfig":{"Mounts":[{"Type":"bind","Source":"//var/run/docker.sock","Target":"/var/run/docker.sock"}]}}`,
+			`{"HostConfig":{"Mounts":[{"Type":"bind","Source":"//run/docker.sock","Target":"/var/run/docker.sock"}]}}`,
+			// Traversal out of an MSYS drive path reaches /mnt/wsl.
+			`{"HostConfig":{"Binds":["//c/../wsl/skrog-engine/docker.sock:/s"]}}`,
 			`{"HostConfig":{"Mounts":[{"Type":"bind","Source":"/var/run/docker.sock","Target":"/s"}]}}`,
 			`{"HostConfig":{"Mounts":[{"Type":"npipe","Source":"\\\\.\\pipe\\docker_engine","Target":"/s"}]}}`,
 			`{"hostconfig":{"mounts":[{"type":"bind","source":"/run","target":"/r"}]}}`,
@@ -123,7 +131,7 @@ func TestDenyEngineSocket(t *testing.T) {
 			`{"HostConfig":{"Mounts":[{"Type":"volume","Source":"v","Target":"/d","VolumeOptions":{"DriverConfig":{"Name":"local","Options":{"type":"none","o":"bind","device":"/run"}}}}]}}`,
 		},
 		[]string{
-			`{"HostConfig":{"Binds":["C:\\work:/w","/mnt/c/work:/w2","data:/data","/var/lib/x:/x","/runner:/r","/mnt/wslg:/g"]}}`,
+			`{"HostConfig":{"Binds":["C:\\work:/w","//c/Users/me/app:/a","/mnt/c/work:/w2","data:/data","/var/lib/x:/x","/runner:/r","/mnt/wslg:/g"]}}`,
 			`{"HostConfig":{"Mounts":[{"Type":"volume","Source":"data","Target":"/d"},{"Type":"tmpfs","Target":"/t"}]}}`,
 		})
 }

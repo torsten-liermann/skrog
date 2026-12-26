@@ -155,10 +155,13 @@ features:
 - **Mapped ports** are reached from Windows (`container.MappedPort` +
   `container.Host`), which needs `engine.userland-proxy=false` — Skrog's
   default. See [vpn.md](vpn.md#published-ports-under-mirrored-networking).
-- **Ryuk**, the reaper container, mounts the engine's socket
-  (`-v //./pipe/...:/var/run/docker.sock`). Skrog maps a Windows named pipe in
-  a bind mount to the engine's own `/var/run/docker.sock`, so this works as it
-  does on Docker Desktop. No `TESTCONTAINERS_RYUK_DISABLED` needed.
+- **Ryuk**, the reaper container, mounts the engine's socket: Testcontainers for
+  Go uses the Windows named-pipe spelling (`-v //./pipe/...:/var/run/docker.sock`)
+  and Testcontainers for Java uses the double-slash spelling
+  (`//var/run/docker.sock:/var/run/docker.sock:rw`, or `//run/docker.sock`).
+  Skrog maps both forms to the engine's own `/var/run/docker.sock` (and maps
+  MSYS / Git Bash drive paths like `//c/Users/...` to `/mnt/c/...`), so both
+  work as they do on Docker Desktop. No `TESTCONTAINERS_RYUK_DISABLED` needed.
 
 ```powershell
 # On a runner Skrog holds the default pipe, so nothing is needed:

@@ -52,7 +52,8 @@ func isUNC(p string) bool {
 }
 
 // EngineSocket is where dockerd listens inside the engine distro; a Windows
-// named pipe bind-mounted into a Linux container can only mean this.
+// named pipe or double-slash socket path bind-mounted into a Linux container
+// can only mean this.
 const EngineSocket = "/var/run/docker.sock"
 
 // isPipe reports whether the path names a Windows named pipe (\\.\pipe\name,
@@ -64,30 +65,66 @@ func isPipe(p string) bool {
 	return strings.EqualFold(p[4:8], "pipe") && len(p) > 8 && isSep(p[8])
 }
 
+// isDoubleSlashSocket reports whether the path is one of the forward-slash
+// double-leading-slash spellings of the engine socket (//var/run/docker.sock
+// or //run/docker.sock). Testcontainers for Java mounts Ryuk's socket this way
+// so Windows shells and docker.exe leave the path alone. Backslash spellings
+// are not accepted: they stay UNC.
+func isDoubleSlashSocket(p string) bool {
+	return p == "//var/run/docker.sock" || p == "//run/docker.sock"
+}
+
+// msysDrive parses an MSYS / Git Bash double-slash drive path ("//c", "//c/",
+// "//c/Users/me/app"), typed to stop Git Bash from converting paths before
+// docker.exe sees them. Only forward slashes qualify, and the drive must be a
+// single ASCII letter followed by "/" or end-of-string so real UNC shares
+// ("//server/share", "\\c\share") stay refused.
+func msysDrive(p string) (drive, rest string, ok bool) {
+	if len(p) < 3 || p[0] != '/' || p[1] != '/' || !isAlpha(p[2]) {
+		return "", "", false
+	}
+	if len(p) == 3 {
+		return strings.ToLower(p[2:3]), "", true
+	}
+	if p[3] != '/' {
+		return "", "", false
+	}
+	return strings.ToLower(p[2:3]), toSlash(p[4:]), true
+}
+
 // toSlash normalizes separators without path/filepath, whose behavior is
 // host-dependent — these rules must mean the same thing on every platform.
 func toSlash(p string) string { return strings.ReplaceAll(p, `\`, "/") }
 
 // ToWSL converts an absolute Windows path to its /mnt/<drive> equivalent.
 //
-//	C:\src\app  -> /mnt/c/src/app
-//	D:/data     -> /mnt/d/data
+//	C:\src\app        -> /mnt/c/src/app
+//	D:/data           -> /mnt/d/data
+//	//c/Users/me/app  -> /mnt/c/Users/me/app
 //
 // Paths that are already POSIX (/mnt/c/src, /app) are returned unchanged, so
 // translation is idempotent and users who already speak WSL are not punished.
 //
-// A Windows named pipe (\\.\pipe\docker_engine, //./pipe/skrog_engine) maps to
-// the engine's own socket, /var/run/docker.sock: that is what Docker Desktop
-// does for its pipe, and what Testcontainers' Ryuk, docker-in-docker helpers and
-// `-v //./pipe/docker_engine:/var/run/docker.sock` expect. Whatever pipe the
-// caller named, the container is being created through this engine, so this
-// engine's socket is the only thing the mount can mean (#164).
+// A Windows named pipe (\\.\pipe\docker_engine, //./pipe/skrog_engine) and the
+// double-slash socket spellings (//var/run/docker.sock, //run/docker.sock) map
+// to the engine's own socket, /var/run/docker.sock: that is what Docker Desktop
+// accepts, and what Testcontainers' Ryuk (Go and Java), docker-in-docker
+// helpers and `-v //./pipe/docker_engine:/var/run/docker.sock` expect. Whatever
+// pipe the caller named, the container is being created through this engine, so
+// this engine's socket is the only thing the mount can mean (#164).
 func ToWSL(path string) (string, error) {
 	if path == "" {
 		return "", fmt.Errorf("empty path")
 	}
-	if isPipe(path) {
+	if isPipe(path) || isDoubleSlashSocket(path) {
 		return EngineSocket, nil
+	}
+	if drive, rest, ok := msysDrive(path); ok {
+		out := "/mnt/" + drive
+		if rest != "" {
+			out += "/" + rest
+		}
+		return out, nil
 	}
 	if isUNC(path) {
 		return "", &ErrUNC{Path: path}

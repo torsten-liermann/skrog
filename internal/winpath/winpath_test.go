@@ -23,6 +23,20 @@ func TestToWSL(t *testing.T) {
 		{"drive root forward", "C:/", "/mnt/c"},
 		{"spaces in path", `C:\Program Files\app`, "/mnt/c/Program Files/app"},
 		{"trailing separator", `C:\src\`, "/mnt/c/src/"},
+		// MSYS / Git Bash double-slash drive paths: typed to stop Git Bash
+		// from mangling paths before docker.exe sees them.
+		{"msys drive path", "//c/Users/me/app", "/mnt/c/Users/me/app"},
+		{"msys drive uppercase", "//C/Users/me/app", "/mnt/c/Users/me/app"},
+		{"msys non-C drive", "//d/data", "/mnt/d/data"},
+		{"msys drive root bare", "//c", "/mnt/c"},
+		{"msys drive root uppercase", "//C", "/mnt/c"},
+		{"msys drive root slash", "//c/", "/mnt/c"},
+		{"msys drive spaces", "//c/Program Files/app", "/mnt/c/Program Files/app"},
+		{"msys drive trailing slash", "//c/src/", "/mnt/c/src/"},
+		// Double-slash engine socket spellings, as Testcontainers for Java's
+		// Ryuk container mounts the socket on Windows.
+		{"double-slash var run socket", "//var/run/docker.sock", winpath.EngineSocket},
+		{"double-slash run socket", "//run/docker.sock", winpath.EngineSocket},
 		// Idempotence and pass-through: users who already speak WSL, and
 		// container-side absolute paths, must survive untouched.
 		{"already wsl path", "/mnt/c/src", "/mnt/c/src"},
@@ -47,7 +61,7 @@ func TestToWSL(t *testing.T) {
 func TestToWSLIdempotent(t *testing.T) {
 	// Translating twice must not double-prefix; the proxy may see a path that
 	// has already been through translation.
-	for _, in := range []string{`C:\src`, "C:/src", "/mnt/c/src", "/app"} {
+	for _, in := range []string{`C:\src`, "C:/src", "/mnt/c/src", "/app", "//c/Users/me/app", "//var/run/docker.sock", "//run/docker.sock"} {
 		once, err := winpath.ToWSL(in)
 		if err != nil {
 			t.Fatalf("ToWSL(%q): %v", in, err)
@@ -63,7 +77,33 @@ func TestToWSLIdempotent(t *testing.T) {
 }
 
 func TestToWSLRejectsUNC(t *testing.T) {
-	for _, in := range []string{`\\server\share`, `\\server\share\dir`, "//server/share"} {
+	for _, in := range []string{
+		`\\server\share`,
+		`\\server\share\dir`,
+		"//server/share",
+		`\\wsl$\Ubuntu\home\me`,
+		"//wsl$/Ubuntu/home/me",
+		`\\wsl.localhost\Ubuntu\home\me`,
+		"//wsl.localhost/Ubuntu/home/me",
+		// Only the forward-slash spelling is accepted for the engine socket
+		// and MSYS drive paths; backslash and mixed forms stay UNC.
+		`\\var\run\docker.sock`,
+		`\\run\docker.sock`,
+		`//var/run\docker.sock`,
+		`\\c\Users\me\app`,
+		`\\c\share`,
+		`\\c`,
+		`//c\Users\me`,
+		`/\c/Users/me`,
+		`\/c/Users/me`,
+		// Multi-letter, non-letter, or non-socket double-slash paths stay UNC.
+		"//cd/share",
+		"//1/share",
+		"///c/Users",
+		"//var/run",
+		"//var/run/other.sock",
+		"//",
+	} {
 		_, err := winpath.ToWSL(in)
 		if err == nil {
 			t.Errorf("ToWSL(%q) succeeded, want ErrUNC", in)
@@ -132,6 +172,13 @@ func TestTranslateBind(t *testing.T) {
 		// /var/run/docker.sock` name it: it means the engine's own socket.
 		{"engine pipe forward", "//./pipe/skrog_engine:/var/run/docker.sock", "/var/run/docker.sock:/var/run/docker.sock"},
 		{"engine pipe backslash", `\\.\pipe\docker_engine:/var/run/docker.sock:ro`, "/var/run/docker.sock:/var/run/docker.sock:ro"},
+		// Double-slash socket spellings (Testcontainers for Java) and MSYS drive paths.
+		{"double-slash var run socket", "//var/run/docker.sock:/var/run/docker.sock:rw", "/var/run/docker.sock:/var/run/docker.sock:rw"},
+		{"double-slash run socket", "//run/docker.sock:/var/run/docker.sock:rw", "/var/run/docker.sock:/var/run/docker.sock:rw"},
+		{"msys drive bind", "//c/Users/me/app:/app", "/mnt/c/Users/me/app:/app"},
+		{"msys drive bind uppercase with opts", "//C/Users/me/app:/app:ro", "/mnt/c/Users/me/app:/app:ro"},
+		{"msys drive root bare", "//c:/app", "/mnt/c:/app"},
+		{"msys drive root slash", "//c/:/app", "/mnt/c:/app"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
