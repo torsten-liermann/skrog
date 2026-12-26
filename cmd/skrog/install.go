@@ -88,40 +88,25 @@ flags:
 		}, *engineVersion, *noAutostart, log)
 	}
 
-	opts := provision.Options{
+	ctx, stop := interruptible()
+	defer stop()
+
+	opts, cleanup, code := prepareInstallOptions(ctx, provision.Options{
 		Distro:   *distro,
 		StateDir: *stateDir,
 		DataDir:  *dataDir,
 		Headless: *headless,
-	}
-
-	opts, cleanup, code := applyInstallSource(opts, installSource{
+	}, installSource{
 		engineVersion: *engineVersion,
 		locked:        *locked,
 		offline:       *offline,
 		rootfsURL:     *rootfsURL,
 		rootfsSHA:     *rootfsSHA,
-	}, log)
+	}, *noVerifySig, log)
 	defer cleanup()
 	if code != exitOK {
 		return code
 	}
-
-	// Signature verification is opt-in (#147) and lives in config so a fleet
-	// sets it once. --no-verify-signature turns it off for one install and says
-	// so out loud, because an unlogged bypass of a security check is worse than
-	// not having the check.
-	if c, err := config.Load(optsWithResolvedStateDir(opts).StateDir); err == nil && c.VerifySignature {
-		if *noVerifySig {
-			log.Warn("skipping the rootfs signature check (--no-verify-signature); " +
-				"the SHA-256 pin is still enforced")
-		} else {
-			opts.VerifySignature = true
-		}
-	}
-
-	ctx, stop := interruptible()
-	defer stop()
 
 	p := &provision.Provisioner{Logger: log}
 	manifest, err := p.Install(ctx, opts)
@@ -280,6 +265,34 @@ Or make it the default for every shell:
 	fmt.Print(virtiofsHint(p.MountTransport(ctx, opts), manifest.WSLVersion))
 	printCLIHintIfMissing()
 	return exitOK
+}
+
+// prepareInstallOptions builds the provision.Options for `skrog install`:
+// resolves the state directory, selects the rootfs source, applies the
+// signature-verification setting and folds in per-start engine settings so
+// the engine Install starts has them on its first start.
+func prepareInstallOptions(ctx context.Context, opts provision.Options, src installSource, noVerifySig bool, log *slog.Logger) (provision.Options, func(), int) {
+	opts = optsWithResolvedStateDir(opts)
+
+	opts, cleanup, code := applyInstallSource(opts, src, log)
+	if code != exitOK {
+		return opts, cleanup, code
+	}
+
+	// Signature verification is opt-in (#147) and lives in config so a fleet
+	// sets it once. --no-verify-signature turns it off for one install and says
+	// so out loud, because an unlogged bypass of a security check is worse than
+	// not having the check.
+	if c, err := config.Load(opts.StateDir); err == nil && c.VerifySignature {
+		if noVerifySig {
+			log.Warn("skipping the rootfs signature check (--no-verify-signature); " +
+				"the SHA-256 pin is still enforced")
+		} else {
+			opts.VerifySignature = true
+		}
+	}
+
+	return startOptions(ctx, opts), cleanup, exitOK
 }
 
 // boolCount returns how many of its arguments are true.
