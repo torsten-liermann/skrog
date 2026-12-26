@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"io"
 	"os"
 	"strings"
 
@@ -130,13 +131,13 @@ it is yours to make:
 `
 }
 
-func printCLIHintIfMissing() {
+func printCLIHintIfMissing(w io.Writer) {
 	// selfexe, not os.Executable: a winget portable install runs through a
 	// symlink, and the bundled CLI sits beside the real binary (#360).
 	if len(version.FindDockerBinaries(version.Env{SkrogBin: selfexe.Dir()})) > 0 {
 		return
 	}
-	fmt.Printf(`No ` + "`docker`" + ` command found on PATH. Skrog runs the engine; the CLI is
+	fmt.Fprint(w, `No `+"`docker`"+` command found on PATH. Skrog runs the engine; the CLI is
 separate, and installs the upstream tools (docker, compose, buildx):
 
   skrog cli install

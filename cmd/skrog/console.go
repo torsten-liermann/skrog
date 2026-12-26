@@ -93,7 +93,11 @@ func (h *consoleHandler) WithGroup(name string) slog.Handler {
 // emitJSON writes v to stdout for scripting, and is the only place --json
 // output is produced so the shape stays consistent across commands.
 func emitJSON(v any) int {
-	enc := json.NewEncoder(os.Stdout)
+	return emitJSONTo(os.Stdout, v)
+}
+
+func emitJSONTo(w io.Writer, v any) int {
+	enc := json.NewEncoder(w)
 	enc.SetIndent("", "  ")
 	if err := enc.Encode(v); err != nil {
 		fmt.Fprintf(os.Stderr, "skrog: %v\n", err)

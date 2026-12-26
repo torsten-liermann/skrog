@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"testing"
 
+	"github.com/wslkit/skrog/internal/provision"
 	"github.com/wslkit/skrog/internal/relocate"
 	"github.com/wslkit/skrog/internal/runner"
 	"github.com/wslkit/skrog/internal/skrogfile"
@@ -391,4 +392,38 @@ func TestRelocateShape(t *testing.T) {
 	if m["fallbackReason"] != "Ubuntu is running" {
 		t.Errorf("fallbackReason = %v", m["fallbackReason"])
 	}
+}
+
+func TestInstallShape(t *testing.T) {
+	m := roundTrip(t, installJSON{
+		Manifest: provision.Manifest{
+			Distro:        "skrog-engine",
+			DataDir:       `C:\Users\me\AppData\Local\Skrog\distro`,
+			RootfsURL:     "https://example.invalid/rootfs.tar.gz",
+			RootfsSHA256:  "deadbeef",
+			EngineVersion: "29.8.1",
+		},
+		Pipe:          `\\.\pipe\docker_engine`,
+		DockerHost:    "npipe:////./pipe/docker_engine",
+		DockerContext: true,
+		Autostart:     true,
+	})
+	// Every original manifest key stays at the top level alongside the wiring
+	// state added after provisioning.
+	requireKeys(t, m, "distro", "dataDir", "rootfsUrl", "rootfsSha256",
+		"engineVersion", "installedAt", "pipe", "dockerHost",
+		"dockerContext", "autostart")
+	for _, k := range []string{"wslVersion", "dockerContextHost", "dockerContextPrevious"} {
+		if _, ok := m[k]; ok {
+			t.Errorf("%q should be omitted when empty", k)
+		}
+	}
+	m = roundTrip(t, installJSON{
+		Manifest: provision.Manifest{
+			WSLVersion:            "2.4.13.0",
+			DockerContextHost:     "npipe:////./pipe/docker_engine",
+			DockerContextPrevious: "npipe:////./pipe/skrog_engine",
+		},
+	})
+	requireKeys(t, m, "wslVersion", "dockerContextHost", "dockerContextPrevious")
 }

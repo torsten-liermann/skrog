@@ -229,8 +229,40 @@ from the request line only, never the body.
 
 ## `skrog install --json`
 
-The resulting install manifest: `{ "distro", "dataDir", "rootfsUrl",
-"rootfsSha256", "engineVersion", "installedAt", "wslVersion" }`.
+Runs the same post-install wiring as the human-readable install (logon
+autostart unless `--no-autostart`, `skrog` docker context creation) and emits
+the install manifest together with what was wired:
+
+```json
+{
+  "distro": "skrog-engine",
+  "dataDir": "C:\\Users\\me\\AppData\\Local\\Skrog\\distro",
+  "rootfsUrl": "…",
+  "rootfsSha256": "…",
+  "engineVersion": "29.8.1",
+  "installedAt": "2026-09-09T16:44:18Z",
+  "wslVersion": "2.4.13.0",
+  "dockerContextHost": "npipe:////./pipe/docker_engine",
+  "pipe": "\\\\.\\pipe\\docker_engine",
+  "dockerHost": "npipe:////./pipe/docker_engine",
+  "dockerContext": true,
+  "autostart": true
+}
+```
+
+- `pipe` and `dockerHost` name the pipe selected for the bridge, in named-pipe
+  and `DOCKER_HOST` spelling.
+- `dockerContext` is `true` when the `skrog` docker context was created or
+  updated, and `false` when no docker CLI was available or wiring warned.
+  `dockerContextHost` is the endpoint recorded in the manifest — omitted when
+  no context has been wired, and left at its previous value on a re-run where
+  `dockerContext` is `false`; `dockerContextPrevious` appears when this install
+  took the context over from another.
+- `autostart` is `true` when the logon Run entry was registered, and `false`
+  with `--no-autostart`, `autostart: false` in `skrog.yaml`, or when
+  registration was refused (for example a bare build without `skrogw.exe`).
+- Warnings (refused autostart, missing docker CLI) go to stderr; stdout holds
+  only the JSON document. Also applies to `skrog install --config … --json`.
 
 ## `skrog target … --json`
 

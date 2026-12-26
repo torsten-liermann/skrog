@@ -4,6 +4,7 @@ import (
 	"time"
 
 	"github.com/wslkit/skrog/internal/policy"
+	"github.com/wslkit/skrog/internal/provision"
 	"github.com/wslkit/skrog/internal/remote"
 	"github.com/wslkit/skrog/internal/runner"
 	tgt "github.com/wslkit/skrog/internal/target"
@@ -514,4 +515,19 @@ type targetCreateJSON struct {
 	// DockerContext reports whether the skrog-<name> context was created; false
 	// on a machine with no docker CLI to hold it.
 	DockerContext bool `json:"dockerContext"`
+}
+
+// installJSON is `skrog install --json`: the install manifest plus what the
+// post-install host wiring set up. Embedding provision.Manifest keeps every
+// original manifest key unchanged at the top level.
+type installJSON struct {
+	provision.Manifest
+	Pipe       string `json:"pipe"`
+	DockerHost string `json:"dockerHost"`
+	// DockerContext reports whether the `skrog` docker context was created or
+	// updated; false when no docker CLI was available or wiring failed.
+	DockerContext bool `json:"dockerContext"`
+	// Autostart reports whether the logon Run entry was registered; false with
+	// --no-autostart, autostart: false, or when registration was refused.
+	Autostart bool `json:"autostart"`
 }

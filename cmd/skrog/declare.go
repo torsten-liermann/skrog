@@ -4,12 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 
 	"github.com/wslkit/skrog/internal/autostart"
 	"github.com/wslkit/skrog/internal/config"
-	"github.com/wslkit/skrog/internal/dockerctx"
 	"github.com/wslkit/skrog/internal/engineconfig"
 	"github.com/wslkit/skrog/internal/integrate"
 	"github.com/wslkit/skrog/internal/pipeproxy"
@@ -25,7 +25,7 @@ import (
 // It is idempotent: an existing install skips provisioning and only re-applies
 // settings, so the same file drives both first install and later convergence —
 // the infrastructure-as-code story (#69). Explicit flags win over file fields.
-func runInstallFromConfig(configPath string, opts provision.Options, engineVersion string, noAutostart bool, log *slog.Logger) int {
+func runInstallFromConfig(configPath string, opts provision.Options, engineVersion string, noAutostart, asJSON bool, log *slog.Logger) int {
 	f, err := skrogfile.Load(configPath)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "skrog: %v\n", err)
@@ -47,7 +47,8 @@ func runInstallFromConfig(configPath string, opts provision.Options, engineVersi
 	defer stop()
 
 	p := &provision.Provisioner{Logger: log}
-	if _, err := p.ReadManifest(opts); err == nil {
+	manifest, err := p.ReadManifest(opts)
+	if err == nil {
 		log.Info("engine already installed; converging settings from config")
 	} else {
 		rel, err := release.Load()
@@ -76,7 +77,8 @@ func runInstallFromConfig(configPath string, opts provision.Options, engineVersi
 		if c, err := config.Load(opts.StateDir); err == nil && c.VerifySignature {
 			opts.VerifySignature = true
 		}
-		if _, err := p.Install(ctx, opts); err != nil {
+		manifest, err = p.Install(ctx, opts)
+		if err != nil {
 			var pfe *provision.PreflightError
 			if errors.As(err, &pfe) {
 				fmt.Fprint(os.Stderr, "skrog: cannot install yet.\n\n")
@@ -91,18 +93,43 @@ func runInstallFromConfig(configPath string, opts provision.Options, engineVersi
 		log.Info("engine installed", "distro", opts.Distro, "engine", opts.EngineVersion)
 	}
 
-	if err := applySkrogFile(ctx, f, opts, noAutostart, log); err != nil {
+	return finishInstallFromConfig(ctx, os.Stdout, configPath, f, p, opts, manifest, noAutostart, asJSON, installHost{}, log)
+}
+
+// finishInstallFromConfig converges settings from f, wires the docker context
+// and Event Log source, and writes either the JSON document or the human
+// summary to stdout.
+func finishInstallFromConfig(ctx context.Context, stdout io.Writer, configPath string, f skrogfile.File, p *provision.Provisioner, opts provision.Options, manifest *provision.Manifest, noAutostart, asJSON bool, host installHost, log *slog.Logger) int {
+	autostartRegistered, err := applySkrogFileWithHost(ctx, f, opts, noAutostart, host, log)
+	if err != nil {
 		fmt.Fprintf(os.Stderr, "skrog: applying config: %v\n", err)
 		return exitError
 	}
 
-	// Wire the docker context so `docker` targets the engine; best-effort.
-	pipe, _ := pipeproxy.SelectPipeName("")
-	if err := (&dockerctx.Manager{}).Ensure(ctx, pipeproxy.DockerHostFor(pipe)); err != nil {
-		log.Warn("docker context not wired", "reason", err)
+	// Registering the Event Log source needs elevation; cosmetic when absent,
+	// so best-effort by design.
+	if err := host.eventSource(); err != nil {
+		log.Debug("event log source not registered (needs elevation; cosmetic)", "error", err)
 	}
 
-	fmt.Printf("Install converged from %s. Run `skrog start` to bring up the bridge.\n", configPath)
+	// Wire the docker context so `docker` targets the engine; best-effort.
+	pipe, pipeReason := host.pipe(optsWithResolvedStateDir(opts).StateDir)
+	dockerHost := pipeproxy.DockerHostFor(pipe)
+	contextReady := wireDockerContext(ctx, p, opts, manifest, dockerHost, host.contextManager(), log)
+
+	if asJSON {
+		outcome := installOutcome{
+			manifest:            manifest,
+			pipe:                pipe,
+			pipeReason:          pipeReason,
+			dockerHost:          dockerHost,
+			contextReady:        contextReady,
+			autostartRegistered: autostartRegistered,
+		}
+		return emitJSONTo(stdout, outcome.asJSON())
+	}
+
+	fmt.Fprintf(stdout, "Install converged from %s. Run `skrog start` to bring up the bridge.\n", configPath)
 	return exitOK
 }
 
@@ -112,18 +139,23 @@ func runInstallFromConfig(configPath string, opts provision.Options, engineVersi
 // noAutostart forces autostart off regardless of the file (the --no-autostart
 // flag always wins).
 func applySkrogFile(ctx context.Context, f skrogfile.File, opts provision.Options, noAutostart bool, log *slog.Logger) error {
+	_, err := applySkrogFileWithHost(ctx, f, opts, noAutostart, installHost{}, log)
+	return err
+}
+
+func applySkrogFileWithHost(ctx context.Context, f skrogfile.File, opts provision.Options, noAutostart bool, host installHost, log *slog.Logger) (bool, error) {
 	sd := opts.StateDir
 
 	if f.IdleTimeout != "" {
 		if err := config.Set(sd, config.KeyIdleTimeout, f.IdleTimeout); err != nil {
-			return fmt.Errorf("idle-timeout: %w", err)
+			return false, fmt.Errorf("idle-timeout: %w", err)
 		}
 		log.Info("applied setting", "idle-timeout", f.IdleTimeout)
 	}
 
 	for event, path := range f.Hooks {
 		if err := config.Set(sd, "hook."+event, path); err != nil {
-			return fmt.Errorf("hook %s: %w", event, err)
+			return false, fmt.Errorf("hook %s: %w", event, err)
 		}
 		log.Info("applied hook", "event", event, "path", path)
 	}
@@ -131,10 +163,10 @@ func applySkrogFile(ctx context.Context, f skrogfile.File, opts provision.Option
 	if len(f.Engine) > 0 {
 		m, ok := engineManager(opts)
 		if !ok {
-			return fmt.Errorf("cannot apply engine settings: no engine installed")
+			return false, fmt.Errorf("cannot apply engine settings: no engine installed")
 		}
 		if _, err := m.SetMany(ctx, f.Engine); err != nil {
-			return fmt.Errorf("engine settings: %w", err)
+			return false, fmt.Errorf("engine settings: %w", err)
 		}
 		log.Info("applied engine settings", "keys", len(f.Engine))
 	}
@@ -143,12 +175,12 @@ func applySkrogFile(ctx context.Context, f skrogfile.File, opts provision.Option
 		p := &provision.Provisioner{Logger: log}
 		distro, ok := resolveDistro(p, opts)
 		if !ok {
-			return fmt.Errorf("cannot wire integrations: no engine installed")
+			return false, fmt.Errorf("cannot wire integrations: no engine installed")
 		}
 		m := &integrate.Manager{WSL: &wsl.Local{}, StateDir: sd, Logger: log}
 		for _, d := range f.Integrations {
 			if err := integrateDistro(ctx, m, d, distro, sd, false); err != nil {
-				return fmt.Errorf("integrate %s: %w", d, err)
+				return false, fmt.Errorf("integrate %s: %w", d, err)
 			}
 			log.Info("wired integration", "distro", d)
 		}
@@ -161,12 +193,14 @@ func applySkrogFile(ctx context.Context, f skrogfile.File, opts provision.Option
 	// default engine's entry is not this file's to touch.
 	if name, ok := tgt.NameOf(sd); ok {
 		if f.Autostart == nil {
-			return nil
+			return false, nil
 		}
-		if err := applyEngineAutostart(name, sd, *f.Autostart && !noAutostart); err != nil {
+		want := *f.Autostart && !noAutostart
+		if err := applyEngineAutostart(name, sd, want); err != nil {
 			log.Warn("autostart not applied", "reason", err)
+			return false, nil
 		}
-		return nil
+		return want, nil
 	}
 
 	// Autostart: enabled by default (matching plain install), overridden by the
@@ -175,35 +209,30 @@ func applySkrogFile(ctx context.Context, f skrogfile.File, opts provision.Option
 	if f.Autostart != nil {
 		want = *f.Autostart && !noAutostart
 	}
-	if err := setAutostart(sd, want, log); err != nil {
-		return err
-	}
-	return nil
+	return setAutostartWithHost(sd, want, host, log)
 }
 
-// setAutostart converges the Run entry and records the file's choice (#515),
-// so doctor can later tell a file that said "off" from an entry that went
-// missing. Recorded even when registration fails, for the reason install
+// setAutostartWithHost converges the Run entry and records the file's choice
+// (#515), so doctor can later tell a file that said "off" from an entry that
+// went missing. Recorded even when registration fails, for the reason install
 // records it: doctor should say the asked-for autostart is not there.
-func setAutostart(stateDir string, want bool, log *slog.Logger) error {
+func setAutostartWithHost(stateDir string, want bool, host installHost, log *slog.Logger) (bool, error) {
 	if want {
-		exe, err := os.Executable()
-		if err != nil {
-			return err
-		}
-		if err := autostart.Enable(exe); err != nil {
+		registered := false
+		if err := host.enableLogon(); err != nil {
 			log.Warn("autostart not registered", "reason", err)
 			// a bare go-build binary can't self-register; not fatal
 		} else {
+			registered = true
 			log.Info("autostart enabled")
 		}
-		return recordAutostart(stateDir, true)
+		return registered, recordAutostart(stateDir, true)
 	}
-	if err := autostart.Disable(); err != nil {
-		return err
+	if err := host.disableLogon(); err != nil {
+		return false, err
 	}
 	log.Info("autostart disabled")
-	return recordAutostart(stateDir, false)
+	return false, recordAutostart(stateDir, false)
 }
 
 // exportSkrogFile builds a skrog.yaml from the current install state, so an
