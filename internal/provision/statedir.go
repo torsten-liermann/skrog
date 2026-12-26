@@ -38,11 +38,12 @@ const (
 // uninstall leaves it behind and says it does not know what it is.
 var stateEntries = map[string]stateClass{
 	// The engine: its disk, record, staging and per-install secret (#81).
-	"distro":         stateRemove,
-	"manifest.json":  stateRemove,
-	"engine-staging": stateRemove,
-	"agent-secret":   stateRemove,
-	"engines":        stateRemove, // named engines; removed one by one first
+	"distro":          stateRemove,
+	"manifest.json":   stateRemove,
+	"engine-staging":  stateRemove,
+	"offline-extract": stateRemove, // offline bundle scratch dirs (<name>.<digits>.tmp)
+	"agent-secret":    stateRemove,
+	"engines":         stateRemove, // named engines; removed one by one first
 	// Supervisor records and requests (internal/supervise).
 	"desired-state":         stateRemove,
 	"engine-state":          stateRemove,

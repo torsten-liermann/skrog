@@ -49,16 +49,43 @@ func applyInstallSource(opts provision.Options, src installSource, log *slog.Log
 		}
 		defer b.Close()
 		l := b.Lock()
-		// Extract the bundled rootfs beside the state dir; the install below then
-		// copies it into the cache and verifies its SHA-256 — the same verified
-		// path a networked install uses, so "offline" adds no unchecked import.
+		// Extract the bundled rootfs into a fresh temp dir under the state dir
+		// so an existing directory there (such as <state-dir>\offline holding
+		// bundles) is never touched. The name stays offline-extract.<digits>.tmp
+		// so uninstall cleans up a leftover after a crash. The install below
+		// then copies it into the cache and verifies its SHA-256 — the same
+		// verified path a networked install uses, so "offline" adds no
+		// unchecked import.
 		sd := optsWithResolvedStateDir(opts).StateDir
-		extracted := filepath.Join(sd, "offline", bundle.ExtractedRootfsName)
-		if err := b.ExtractRootfs(extracted); err != nil {
+		if sd != "" {
+			// Resolve relative state dirs to an absolute path so opts.RootfsURL
+			// is recognised as a local file rather than an HTTP URL.
+			abs, err := filepath.Abs(sd)
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "skrog: %v\n", err)
+				return opts, cleanup, exitError
+			}
+			sd = abs
+			if err := os.MkdirAll(sd, 0o755); err != nil {
+				fmt.Fprintf(os.Stderr, "skrog: %v\n", err)
+				return opts, cleanup, exitError
+			}
+		}
+		extractedDir, err := os.MkdirTemp(sd, "offline-extract.*.tmp")
+		if err != nil {
 			fmt.Fprintf(os.Stderr, "skrog: %v\n", err)
 			return opts, cleanup, exitError
 		}
-		defer os.RemoveAll(filepath.Dir(extracted))
+		extracted := filepath.Join(extractedDir, bundle.ExtractedRootfsName)
+		if err := b.ExtractRootfs(extracted); err != nil {
+			_ = os.RemoveAll(extractedDir)
+			fmt.Fprintf(os.Stderr, "skrog: %v\n", err)
+			return opts, cleanup, exitError
+		}
+		// Hand removal to the caller so the extracted rootfs stays on disk
+		// until p.Install reads opts.RootfsURL; b.Close() above is still fine
+		// because extraction has already finished.
+		cleanup = func() { _ = os.RemoveAll(extractedDir) }
 		opts.RootfsURL = extracted
 		opts.RootfsSHA256 = l.Rootfs.SHA256
 		opts.EngineVersion = l.EngineVersion
