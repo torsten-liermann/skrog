@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/wslkit/skrog/internal/buildinfo"
 )
 
 func TestCanonicalRootfsURL(t *testing.T) {
@@ -129,6 +131,52 @@ func TestReadManifestLeavesACustomURLAlone(t *testing.T) {
 	}
 	if m.RootfsURL != mirror {
 		t.Errorf("RootfsURL = %q, want the mirror untouched", m.RootfsURL)
+	}
+}
+
+// On a fork build, upstream rootfs URLs (and historical pre-rename URLs that
+// moved to upstream) must keep pointing at upstream rather than 404ing on the
+// fork, and a fork's own URLs stay untouched.
+func TestCanonicalRootfsURLOnForkKeepsUpstreamWorking(t *testing.T) {
+	orig := buildinfo.Repo
+	t.Cleanup(func() { buildinfo.Repo = orig })
+	buildinfo.Repo = "example/skrog-fork"
+
+	cases := []struct {
+		name    string
+		in      string
+		want    string
+		changed bool
+	}{
+		{
+			name:    "upstream URL is untouched",
+			in:      "https://github.com/wslkit/skrog/releases/download/rootfs-v29.10.2-1/skrog-rootfs-29.10.2-1-amd64.tar.gz",
+			want:    "https://github.com/wslkit/skrog/releases/download/rootfs-v29.10.2-1/skrog-rootfs-29.10.2-1-amd64.tar.gz",
+			changed: false,
+		},
+		{
+			name:    "former Hawser URL still rewrites to upstream where it lives",
+			in:      "https://github.com/zcsizmadia/hawser/releases/download/rootfs-v29.8.0-1/hawser-rootfs-29.8.0-1.tar.gz",
+			want:    "https://github.com/wslkit/skrog/releases/download/rootfs-v29.8.0-1/hawser-rootfs-29.8.0-1.tar.gz",
+			changed: true,
+		},
+		{
+			name:    "fork URL is untouched",
+			in:      "https://github.com/example/skrog-fork/releases/download/rootfs-v29.10.2-1/skrog-rootfs-29.10.2-1-amd64.tar.gz",
+			want:    "https://github.com/example/skrog-fork/releases/download/rootfs-v29.10.2-1/skrog-rootfs-29.10.2-1-amd64.tar.gz",
+			changed: false,
+		},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			got, changed := CanonicalRootfsURL(c.in)
+			if got != c.want {
+				t.Errorf("url = %q, want %q", got, c.want)
+			}
+			if changed != c.changed {
+				t.Errorf("changed = %v, want %v", changed, c.changed)
+			}
+		})
 	}
 }
 

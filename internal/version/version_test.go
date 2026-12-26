@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/wslkit/skrog/internal/buildinfo"
 	"github.com/wslkit/skrog/internal/version"
 )
 
@@ -556,5 +557,58 @@ func TestWriteTextFallsBackToTheChecksumAlone(t *testing.T) {
 	}
 	if out := b.String(); !strings.Contains(out, "abcdef012345") || strings.Contains(out, "()") {
 		t.Errorf("unexpected rootfs line:\n%s", out)
+	}
+}
+
+func TestSourceRepoShownOnlyWhenNotDefault(t *testing.T) {
+	env := envWith([]string{`C:\empty`}, nil, "")
+
+	// Default build: omitted from both text and JSON.
+	def := (&version.Collector{App: "0.10.0", Env: env}).Collect(context.Background())
+	if def.SourceRepo != "" {
+		t.Fatalf("default SourceRepo = %q, want empty", def.SourceRepo)
+	}
+	var defText strings.Builder
+	if err := def.WriteText(&defText); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(defText.String(), "wslkit/skrog") {
+		t.Errorf("default text output should not print the default repo:\n%s", defText.String())
+	}
+	defJSON, err := json.Marshal(def)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(defJSON), "sourceRepo") {
+		t.Errorf("default JSON should omit sourceRepo: %s", defJSON)
+	}
+
+	// Fork build: shown in both text and JSON so the user sees which build is installed.
+	orig := buildinfo.Repo
+	t.Cleanup(func() { buildinfo.Repo = orig })
+	buildinfo.Repo = "example/skrog-fork"
+
+	fork := (&version.Collector{App: "0.10.0", Env: env}).Collect(context.Background())
+	if fork.SourceRepo != "example/skrog-fork" {
+		t.Fatalf("fork SourceRepo = %q, want %q", fork.SourceRepo, "example/skrog-fork")
+	}
+	var forkText strings.Builder
+	if err := fork.WriteText(&forkText); err != nil {
+		t.Fatal(err)
+	}
+	firstLine, _, _ := strings.Cut(forkText.String(), "\n")
+	if !strings.Contains(firstLine, "0.10.0") || !strings.Contains(firstLine, "(example/skrog-fork)") {
+		t.Errorf("fork skrog row = %q, want version and (example/skrog-fork)", firstLine)
+	}
+	forkJSON, err := json.Marshal(fork)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decoded map[string]any
+	if err := json.Unmarshal(forkJSON, &decoded); err != nil {
+		t.Fatal(err)
+	}
+	if got := decoded["sourceRepo"]; got != "example/skrog-fork" {
+		t.Errorf("fork JSON sourceRepo = %v, want example/skrog-fork (%s)", got, forkJSON)
 	}
 }

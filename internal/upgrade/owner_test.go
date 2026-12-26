@@ -3,6 +3,8 @@ package upgrade
 import (
 	"path/filepath"
 	"testing"
+
+	"github.com/wslkit/skrog/internal/buildinfo"
 )
 
 // setRoots points every manager's environment variable at a scratch tree, so
@@ -129,5 +131,21 @@ func TestScoopEnvironmentOverride(t *testing.T) {
 	}
 	if owner.Name != "scoop" {
 		t.Errorf("owner = %q, want scoop", owner.Name)
+	}
+}
+
+// A fork build does not belong to upstream's wslkit.skrog winget package and
+// must never suggest `winget upgrade wslkit.skrog`.
+func TestForkBuildDoesNotReportWingetOwner(t *testing.T) {
+	base := setRoots(t)
+	exe := filepath.Join(base, "local", "Microsoft", "WinGet", "Packages",
+		"wslkit.skrog__DefaultSource", "skrog.exe")
+
+	orig := buildinfo.Repo
+	t.Cleanup(func() { buildinfo.Repo = orig })
+	buildinfo.Repo = "example/skrog-fork"
+
+	if owner, owned := OwnedBy(exe); owned {
+		t.Errorf("fork build under WinGet\\Packages reported owner %+v, want unowned", owner)
 	}
 }

@@ -3,6 +3,7 @@ package version
 import (
 	"context"
 
+	"github.com/wslkit/skrog/internal/buildinfo"
 	"github.com/wslkit/skrog/internal/provision"
 	"github.com/wslkit/skrog/internal/wsl"
 )
@@ -12,6 +13,9 @@ import (
 type Collector struct {
 	// App is Skrog's own version string.
 	App string
+	// SourceRepo overrides the reported source repository; when empty, Collect
+	// populates it from buildinfo only on non-default builds.
+	SourceRepo string
 	// Env supplies PATH and docker config discovery.
 	Env Env
 	// WSL reports the host's WSL release. Optional.
@@ -30,7 +34,11 @@ type Collector struct {
 // version` is the first thing someone runs when things are broken, so it must
 // work on a half-installed machine.
 func (c *Collector) Collect(ctx context.Context) *Report {
-	r := &Report{App: c.App}
+	src := c.SourceRepo
+	if src == "" {
+		src = buildinfo.NonDefaultRepo()
+	}
+	r := &Report{App: c.App, SourceRepo: src}
 
 	if c.WSL != nil {
 		if st, err := c.WSL.Status(ctx); err == nil {

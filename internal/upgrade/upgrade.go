@@ -22,6 +22,8 @@ import (
 	"strings"
 	"text/tabwriter"
 	"time"
+
+	"github.com/wslkit/skrog/internal/buildinfo"
 )
 
 // Status is where one stream stands.
@@ -171,7 +173,7 @@ func (c *Checker) appStream(ctx context.Context, rep *Report) Stream {
 		// Deliberately not self-replacing: a running .exe cannot cleanly
 		// replace itself on Windows, and once there is a signed distribution
 		// channel it owns this path.
-		s.Command = "download from https://github.com/wslkit/skrog/releases"
+		s.Command = "download from " + buildinfo.ReleasesPageURL()
 		return s
 	}
 	s.Status = StatusCurrent

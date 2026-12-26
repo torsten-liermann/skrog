@@ -4,6 +4,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/wslkit/skrog/internal/buildinfo"
 )
 
 // Owner is a package manager that installed, and therefore owns, this binary.
@@ -68,14 +70,19 @@ type candidate struct {
 func candidates() []candidate {
 	var out []candidate
 
-	if local := os.Getenv("LOCALAPPDATA"); local != "" {
-		out = append(out, candidate{
-			root: filepath.Join(local, "Microsoft", "WinGet", "Packages"),
-			owner: Owner{
-				Name:    "winget",
-				Command: "winget upgrade wslkit.skrog",
-			},
-		})
+	// The winget package (wslkit.skrog) is upstream's; a build from another
+	// repository must not suggest `winget upgrade wslkit.skrog`, which would
+	// replace the fork with upstream.
+	if buildinfo.IsDefault() {
+		if local := os.Getenv("LOCALAPPDATA"); local != "" {
+			out = append(out, candidate{
+				root: filepath.Join(local, "Microsoft", "WinGet", "Packages"),
+				owner: Owner{
+					Name:    "winget",
+					Command: "winget upgrade wslkit.skrog",
+				},
+			})
+		}
 	}
 
 	// scoop honours SCOOP for a per-user install and SCOOP_GLOBAL for a

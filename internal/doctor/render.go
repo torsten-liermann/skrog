@@ -6,13 +6,16 @@ import (
 	"fmt"
 	"io"
 	"strings"
+
+	"github.com/wslkit/skrog/internal/buildinfo"
 )
 
 // Report is the machine-readable shape emitted by --json.
 type Report struct {
-	App     string   `json:"app"`
-	Worst   string   `json:"worst"`
-	Results []Result `json:"results"`
+	App        string   `json:"app"`
+	SourceRepo string   `json:"sourceRepo,omitempty"`
+	Worst      string   `json:"worst"`
+	Results    []Result `json:"results"`
 }
 
 // glyph is the leading marker for a status in text output. ASCII on purpose: it
@@ -35,7 +38,11 @@ func glyph(s Status) string {
 // WriteText renders results for a terminal: one block per check, remedies
 // indented under the checks that need them, and a one-line summary at the end.
 func WriteText(w io.Writer, app string, results []Result) error {
-	if _, err := fmt.Fprintf(w, "skrog doctor (skrog %s)\n\n", app); err != nil {
+	header := fmt.Sprintf("skrog doctor (skrog %s)", app)
+	if repo := buildinfo.NonDefaultRepo(); repo != "" {
+		header = fmt.Sprintf("skrog doctor (skrog %s, %s)", app, repo)
+	}
+	if _, err := fmt.Fprintf(w, "%s\n\n", header); err != nil {
 		return err
 	}
 	var nWarn, nFail int
@@ -74,14 +81,23 @@ func WriteText(w io.Writer, app string, results []Result) error {
 func WriteJSON(w io.Writer, app string, results []Result) error {
 	enc := json.NewEncoder(w)
 	enc.SetIndent("", "  ")
-	return enc.Encode(Report{App: app, Worst: Worst(results).String(), Results: results})
+	return enc.Encode(Report{
+		App:        app,
+		SourceRepo: buildinfo.NonDefaultRepo(),
+		Worst:      Worst(results).String(),
+		Results:    results,
+	})
 }
 
 // WriteMarkdownReport renders a report ready to paste into a GitHub issue: a
 // status table plus the remedies, so a bug report carries its own diagnosis.
 func WriteMarkdownReport(w io.Writer, app string, results []Result) error {
 	fmt.Fprintf(w, "## skrog doctor report\n\n")
-	fmt.Fprintf(w, "skrog version: `%s`\n\n", app)
+	if repo := buildinfo.NonDefaultRepo(); repo != "" {
+		fmt.Fprintf(w, "skrog version: `%s` (`%s`)\n\n", app, repo)
+	} else {
+		fmt.Fprintf(w, "skrog version: `%s`\n\n", app)
+	}
 	fmt.Fprintf(w, "| check | status | summary |\n|---|---|---|\n")
 	for _, r := range results {
 		fmt.Fprintf(w, "| %s | %s | %s |\n", r.Title, r.Status, mdCell(r.Summary))

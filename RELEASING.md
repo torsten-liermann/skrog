@@ -346,6 +346,34 @@ still broken under a real winget install — the fix for #360 had landed one
 commit *after* the tag, so the artifact being packaged predated it. Validation
 checks the manifest; only installing checks the product.
 
+## Building from a fork
+
+By default, binaries point at `wslkit/skrog` for app release checks, asset
+downloads, rootfs signature verification, tray update links and the winget
+ownership check. Override the source repository at build time by stamping
+`internal/buildinfo.Repo` on both `skrog` and `skrogtray`:
+
+```powershell
+$repo = "owner/skrog"
+$version = "1.2.3"   # the release version; without it `skrog upgrade` offers nothing
+go build -trimpath -ldflags "-s -w -X main.buildVersion=$version -X github.com/wslkit/skrog/internal/buildinfo.Repo=$repo" ./cmd/skrog
+go build -trimpath -ldflags "-s -w -H=windowsgui -X github.com/wslkit/skrog/internal/buildinfo.Repo=$repo" ./cmd/skrogtray
+```
+
+When set to a repository other than `wslkit/skrog`:
+
+- `skrog upgrade` queries and downloads app releases from that repository and
+  suppresses the upstream `winget upgrade wslkit.skrog` hint.
+- Rootfs signature verification (`install.verify-signature`) requires the
+  signature's GitHub OIDC identity to match that repository.
+- `skrog version` and `skrog doctor` display the source repository so users can
+  see which build is installed.
+- Embedded rootfs and docker CLI manifest URLs are untouched (they are pinned by
+  SHA-256 and may point anywhere), and upstream rootfs URLs keep working.
+
+The value must be a GitHub `owner/name` slug. Validate it in CI with
+`go test -run TestConfiguredRepoIsValid -ldflags "-X github.com/wslkit/skrog/internal/buildinfo.Repo=$repo" ./internal/buildinfo`.
+
 ## What is not in place yet
 
 - **Code signing.** No longer tied to a release number. The SignPath

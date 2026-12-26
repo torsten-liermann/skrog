@@ -35,6 +35,7 @@ import (
 	"os"
 	"os/exec"
 	"path"
+	"regexp"
 	"strings"
 )
 
@@ -131,7 +132,7 @@ func (v *Verifier) Verify(ctx context.Context, rootfsURL, tarball string) (Resul
 
 	// The identity is pinned to the repository's own workflows: a valid
 	// Sigstore signature made by somebody else's workflow must not pass.
-	identity := "^https://github.com/" + v.Repo + "/"
+	identity := "^https://github.com/" + regexp.QuoteMeta(v.Repo) + "/"
 	out, err := v.run(ctx, cosign, "verify-blob",
 		"--bundle", bundle,
 		"--certificate-identity-regexp", identity,

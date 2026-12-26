@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -179,5 +180,34 @@ func TestVerifyRejectsAChecksumFileWithNoHash(t *testing.T) {
 
 	if _, err := v.Verify(context.Background(), rootfsURL, tarball); err == nil {
 		t.Fatal("a checksum file with no hash was accepted")
+	}
+}
+
+// The identity is a regular expression, and a repository name may contain a
+// dot: team/skrog.win must not accept what team/skrog-win signed.
+func TestVerifyQuotesTheRepositoryInTheIdentity(t *testing.T) {
+	v, tarball, _ := setup(t, "rootfs bytes", "", nil)
+	v.Repo = "team/skrog.win"
+	var identity string
+	v.Run = func(_ context.Context, _ string, args ...string) (string, error) {
+		for i, a := range args {
+			if a == "--certificate-identity-regexp" && i+1 < len(args) {
+				identity = args[i+1]
+			}
+		}
+		return "Verified OK", nil
+	}
+	if _, err := v.Verify(context.Background(), rootfsURL, tarball); err != nil {
+		t.Fatalf("Verify: %v", err)
+	}
+	re, err := regexp.Compile(identity)
+	if err != nil {
+		t.Fatalf("identity %q: %v", identity, err)
+	}
+	if !re.MatchString("https://github.com/team/skrog.win/.github/workflows/rootfs.yml@refs/tags/v1") {
+		t.Errorf("identity %q rejects its own repository", identity)
+	}
+	if re.MatchString("https://github.com/team/skrog-win/.github/workflows/rootfs.yml@refs/tags/v1") {
+		t.Errorf("identity %q accepts another repository", identity)
 	}
 }

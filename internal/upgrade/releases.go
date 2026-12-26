@@ -8,11 +8,14 @@ import (
 	"strings"
 	"time"
 
+	"github.com/wslkit/skrog/internal/buildinfo"
 	"github.com/wslkit/skrog/internal/winproxy"
 )
 
-// DefaultReleasesURL is the one endpoint this package ever contacts.
-const DefaultReleasesURL = "https://api.github.com/repos/wslkit/skrog/releases?per_page=30"
+// DefaultReleasesURL returns the one endpoint this package ever contacts.
+func DefaultReleasesURL() string {
+	return buildinfo.ReleasesAPIURL()
+}
 
 // GitHubReleases reads the newest published app release from the GitHub API.
 //
@@ -41,7 +44,7 @@ func (g *GitHubReleases) url() string {
 	if g.URL != "" {
 		return g.URL
 	}
-	return DefaultReleasesURL
+	return DefaultReleasesURL()
 }
 
 // release is the subset of the API response this needs.

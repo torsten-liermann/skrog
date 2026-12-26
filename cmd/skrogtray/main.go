@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"fyne.io/systray"
+	"github.com/wslkit/skrog/internal/buildinfo"
 	"github.com/wslkit/skrog/internal/selfexe"
 	tgt "github.com/wslkit/skrog/internal/target"
 	"github.com/wslkit/skrog/internal/tray"
@@ -252,7 +253,9 @@ func runDoctor(cli tray.CLI, item *systray.MenuItem) {
 
 // releasesPage is where an upgrade is actually obtained. The tray only ever
 // sends people here; it never replaces a binary (#191).
-const releasesPage = "https://github.com/wslkit/skrog/releases"
+func releasesPage() string {
+	return buildinfo.ReleasesPageURL()
+}
 
 // checkUpdates makes the "Check for updates" item do what it says.
 //
@@ -269,12 +272,12 @@ func checkUpdates(cli tray.CLI, item *systray.MenuItem) {
 		// The check failed, not the product. Fall back to what the item did
 		// before rather than leaving the click with no effect at all.
 		item.SetTooltip("Could not check — opening the releases page")
-		browse(releasesPage)
+		browse(releasesPage())
 		return
 	}
 
 	item.SetTooltip(up.Summary)
 	if up.Available {
-		browse(releasesPage)
+		browse(releasesPage())
 	}
 }

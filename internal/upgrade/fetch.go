@@ -13,12 +13,14 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/wslkit/skrog/internal/buildinfo"
 	"github.com/wslkit/skrog/internal/winproxy"
 )
 
-// DefaultAssetBase is where release assets live. A var so a test can point it
-// at a local server rather than the network.
-var DefaultAssetBase = "https://github.com/wslkit/skrog/releases/download"
+// DefaultAssetBase returns where release assets live.
+func DefaultAssetBase() string {
+	return buildinfo.ReleaseAssetBaseURL()
+}
 
 // Fetcher downloads and verifies a release's binaries.
 //
@@ -45,7 +47,7 @@ func (f *Fetcher) base() string {
 	if f.Base != "" {
 		return f.Base
 	}
-	return DefaultAssetBase
+	return DefaultAssetBase()
 }
 
 // Stage downloads the release asset for version/arch, checks it against the

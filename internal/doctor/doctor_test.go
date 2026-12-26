@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/wslkit/skrog/internal/buildinfo"
 	"github.com/wslkit/skrog/internal/version"
 )
 
@@ -124,5 +125,61 @@ func TestWriteTextAndReport(t *testing.T) {
 	}
 	if !strings.Contains(out, "### remedies") {
 		t.Errorf("markdown should list remedies:\n%s", out)
+	}
+}
+
+func TestDoctorRenderShowsSourceRepoOnlyWhenNotDefault(t *testing.T) {
+	results := []Result{{Name: "wsl", Title: "WSL2", Status: OK, StatusText: "ok", Summary: "fine"}}
+
+	// Default build: no source repo in text, JSON, or Markdown.
+	var txt, js, md bytes.Buffer
+	if err := WriteText(&txt, "1.0.0", results); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(txt.String(), "skrog doctor (skrog 1.0.0)\n") {
+		t.Errorf("default text header changed:\n%s", txt.String())
+	}
+	if err := WriteJSON(&js, "1.0.0", results); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(js.String(), "sourceRepo") {
+		t.Errorf("default JSON should omit sourceRepo:\n%s", js.String())
+	}
+	if err := WriteMarkdownReport(&md, "1.0.0", results); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(md.String(), "skrog version: `1.0.0`\n") {
+		t.Errorf("default markdown version line changed:\n%s", md.String())
+	}
+
+	// Fork build: every format names the source repository.
+	orig := buildinfo.Repo
+	t.Cleanup(func() { buildinfo.Repo = orig })
+	buildinfo.Repo = "example/skrog-fork"
+
+	txt.Reset()
+	js.Reset()
+	md.Reset()
+	if err := WriteText(&txt, "1.0.0", results); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(txt.String(), "skrog doctor (skrog 1.0.0, example/skrog-fork)\n") {
+		t.Errorf("fork text header missing source repo:\n%s", txt.String())
+	}
+	if err := WriteJSON(&js, "1.0.0", results); err != nil {
+		t.Fatal(err)
+	}
+	var rep Report
+	if err := json.Unmarshal(js.Bytes(), &rep); err != nil {
+		t.Fatal(err)
+	}
+	if rep.SourceRepo != "example/skrog-fork" {
+		t.Errorf("fork JSON sourceRepo = %q, want %q", rep.SourceRepo, "example/skrog-fork")
+	}
+	if err := WriteMarkdownReport(&md, "1.0.0", results); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(md.String(), "skrog version: `1.0.0` (`example/skrog-fork`)\n") {
+		t.Errorf("fork markdown version line missing source repo:\n%s", md.String())
 	}
 }

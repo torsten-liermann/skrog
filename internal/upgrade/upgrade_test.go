@@ -5,6 +5,8 @@ import (
 	"errors"
 	"strings"
 	"testing"
+
+	"github.com/wslkit/skrog/internal/buildinfo"
 )
 
 // fixedReleases is a ReleaseLister that answers from the test.
@@ -399,6 +401,30 @@ func TestEngineFallsBackToVersionsWithoutRefs(t *testing.T) {
 	}
 	if s.Current != "29.8.1" {
 		t.Errorf("row shows %q, want the bare version it actually knows", s.Current)
+	}
+}
+
+func TestAppDownloadHintFollowsBuildRepo(t *testing.T) {
+	c := &Checker{
+		App:          "0.3.0",
+		EngineLatest: "29.8.0-1",
+		CLILatest:    "29.8.0",
+		Installed:    Installed{EngineVersion: "29.8.0-1", CLIVersion: "29.8.0"},
+		Releases:     fixedReleases{latest: "0.4.0"},
+	}
+
+	app := stream(t, c.Check(context.Background()), "app")
+	if want := "download from https://github.com/wslkit/skrog/releases"; app.Command != want {
+		t.Errorf("default app.Command = %q, want %q", app.Command, want)
+	}
+
+	orig := buildinfo.Repo
+	t.Cleanup(func() { buildinfo.Repo = orig })
+	buildinfo.Repo = "example/skrog-fork"
+
+	app = stream(t, c.Check(context.Background()), "app")
+	if want := "download from https://github.com/example/skrog-fork/releases"; app.Command != want {
+		t.Errorf("fork app.Command = %q, want %q", app.Command, want)
 	}
 }
 
