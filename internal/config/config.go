@@ -79,11 +79,14 @@ const (
 	// to: a setting that reaches past the thing you were configuring is a
 	// decision, not a default to discover afterwards.
 	KeyPublishScope = "network.publish-scope"
+	// KeyHostAccess, when on (the default), lets containers reach services on
+	// Windows loopback via host.docker.internal and host-gateway.
+	KeyHostAccess = "network.host-access"
 )
 
 // NetworkKeys lists the corporate-network keys.
 func NetworkKeys() []string {
-	return []string{KeyProxy, KeyNoProxy, KeyImportHostCAs, KeyPublishScope}
+	return []string{KeyProxy, KeyNoProxy, KeyImportHostCAs, KeyPublishScope, KeyHostAccess}
 }
 
 // KeyGPU, when on, installs the GPU CDI specs in the engine on every start so
@@ -256,6 +259,9 @@ type Config struct {
 	ImportHostCAs bool
 	// PublishScope is "loopback" (default) or "lan"; see KeyPublishScope.
 	PublishScope string
+	// HostAccess lets containers reach Windows loopback via host.docker.internal
+	// and host-gateway. Defaults to true.
+	HostAccess bool
 	// GPU installs the CDI spec so containers can use the GPU (#83).
 	GPU bool
 	// GPUVendor is which vendor's spec that is (#185). Empty means nvidia.
@@ -314,6 +320,7 @@ func Defaults() Config {
 	return Config{
 		IdleTimeout:  DefaultIdleTimeout,
 		PublishScope: PublishScopeLoopback,
+		HostAccess:   true,
 	}
 }
 
@@ -341,6 +348,9 @@ func Load(stateDir string) (Config, error) {
 	c.PublishScope = raw[KeyPublishScope]
 	if c.PublishScope == "" {
 		c.PublishScope = PublishScopeLoopback
+	}
+	if v, ok := raw[KeyHostAccess]; ok {
+		c.HostAccess = v == "on"
 	}
 	c.GPU = raw[KeyGPU] == "on"
 	c.GPUVendor = raw[KeyGPUVendor]
@@ -436,6 +446,7 @@ var validators = map[string]func(string) (string, error){
 	KeyNoProxy:            validateNoProxy,
 	KeyImportHostCAs:      validateOnOff,
 	KeyPublishScope:       validatePublishScope,
+	KeyHostAccess:         validateOnOff,
 	KeyGPU:                validateOnOff,
 	KeyGPUVendor:          validateGPUVendor,
 	KeyGUI:                validateOnOff,
@@ -619,6 +630,8 @@ func defaultFor(key string) string {
 	switch key {
 	case KeyAudit, KeyAuditEventLog, KeyImportHostCAs, KeyGPU, KeyGUI, KeyVerifySignature:
 		return "off"
+	case KeyHostAccess:
+		return "on"
 	case KeyIdleTimeout:
 		return DefaultIdleTimeout.String()
 	case KeyGPUVendor:

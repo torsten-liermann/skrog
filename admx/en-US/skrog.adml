@@ -10,6 +10,8 @@
       <string id="Defaults">Default settings</string>
       <string id="Locked_network_publish_scope">How far a published container port reaches (network.publish-scope)</string>
       <string id="Locked_network_publish_scope_Explain">loopback (the default) answers only on 127.0.0.1, as WSL does on its own. lan relays published ports to every interface, so other devices on the network can reach them.&#x0A;&#x0A;Locked: the user cannot change this setting. Enabled sets and locks it; Disabled or Not Configured leaves it to the user.&#x0A;&#x0A;Writes network.publish-scope under HKLM\Software\Policies\Skrog\Config\Locked; the same as `skrog config set network.publish-scope`, spelled the same way.</string>
+      <string id="Locked_network_host_access">Let containers reach Windows services via host.docker.internal (network.host-access)</string>
+      <string id="Locked_network_host_access_Explain">on (the default) lets containers connect over TCP to services on the Windows loopback interface via host.docker.internal and host-gateway. off disables this path.&#x0A;&#x0A;Locked: the user cannot change this setting. Enabled sets and locks it; Disabled or Not Configured leaves it to the user.&#x0A;&#x0A;Writes network.host-access under HKLM\Software\Policies\Skrog\Config\Locked; the same as `skrog config set network.host-access`, spelled the same way.</string>
       <string id="Locked_install_verify_signature">Verify the engine image signature at install (install.verify-signature)</string>
       <string id="Locked_install_verify_signature_Explain">on refuses an engine image (rootfs) whose signature does not verify, at install, upgrade and rollback.&#x0A;&#x0A;Locked: the user cannot change this setting. Enabled sets and locks it; Disabled or Not Configured leaves it to the user.&#x0A;&#x0A;Writes install.verify-signature under HKLM\Software\Policies\Skrog\Config\Locked; the same as `skrog config set install.verify-signature`, spelled the same way.</string>
       <string id="Locked_audit">Audit log of container-affecting API calls (audit)</string>
@@ -42,6 +44,8 @@
       <string id="Locked_prune_build_cache_Explain">on also drops the BuildKit build cache when the engine prunes on its own.&#x0A;&#x0A;Locked: the user cannot change this setting. Enabled sets and locks it; Disabled or Not Configured leaves it to the user.&#x0A;&#x0A;Writes prune.build-cache under HKLM\Software\Policies\Skrog\Config\Locked; the same as `skrog config set prune.build-cache`, spelled the same way.</string>
       <string id="Defaults_network_publish_scope">How far a published container port reaches (network.publish-scope)</string>
       <string id="Defaults_network_publish_scope_Explain">loopback (the default) answers only on 127.0.0.1, as WSL does on its own. lan relays published ports to every interface, so other devices on the network can reach them.&#x0A;&#x0A;Default: used when the user has not set this setting themselves; they may still change it. Enabled sets the default; Disabled or Not Configured leaves the built-in default.&#x0A;&#x0A;Writes network.publish-scope under HKLM\Software\Policies\Skrog\Config\Defaults; the same as `skrog config set network.publish-scope`, spelled the same way.</string>
+      <string id="Defaults_network_host_access">Let containers reach Windows services via host.docker.internal (network.host-access)</string>
+      <string id="Defaults_network_host_access_Explain">on (the default) lets containers connect over TCP to services on the Windows loopback interface via host.docker.internal and host-gateway. off disables this path.&#x0A;&#x0A;Default: used when the user has not set this setting themselves; they may still change it. Enabled sets the default; Disabled or Not Configured leaves the built-in default.&#x0A;&#x0A;Writes network.host-access under HKLM\Software\Policies\Skrog\Config\Defaults; the same as `skrog config set network.host-access`, spelled the same way.</string>
       <string id="Defaults_install_verify_signature">Verify the engine image signature at install (install.verify-signature)</string>
       <string id="Defaults_install_verify_signature_Explain">on refuses an engine image (rootfs) whose signature does not verify, at install, upgrade and rollback.&#x0A;&#x0A;Default: used when the user has not set this setting themselves; they may still change it. Enabled sets the default; Disabled or Not Configured leaves the built-in default.&#x0A;&#x0A;Writes install.verify-signature under HKLM\Software\Policies\Skrog\Config\Defaults; the same as `skrog config set install.verify-signature`, spelled the same way.</string>
       <string id="Defaults_audit">Audit log of container-affecting API calls (audit)</string>
@@ -82,6 +86,9 @@
     <presentationTable>
       <presentation id="Locked_network_publish_scope">
         <dropdownList refId="value" noSort="true" defaultItem="0">network.publish-scope</dropdownList>
+      </presentation>
+      <presentation id="Locked_network_host_access">
+        <dropdownList refId="value" noSort="true" defaultItem="0">network.host-access</dropdownList>
       </presentation>
       <presentation id="Locked_install_verify_signature">
         <dropdownList refId="value" noSort="true" defaultItem="0">install.verify-signature</dropdownList>
@@ -130,6 +137,9 @@
       </presentation>
       <presentation id="Defaults_network_publish_scope">
         <dropdownList refId="value" noSort="true" defaultItem="0">network.publish-scope</dropdownList>
+      </presentation>
+      <presentation id="Defaults_network_host_access">
+        <dropdownList refId="value" noSort="true" defaultItem="0">network.host-access</dropdownList>
       </presentation>
       <presentation id="Defaults_install_verify_signature">
         <dropdownList refId="value" noSort="true" defaultItem="0">install.verify-signature</dropdownList>

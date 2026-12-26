@@ -24,6 +24,7 @@ func TestWithStartSettingsCarriesEveryPerStartSetting(t *testing.T) {
 		GPU:                true,
 		GPUVendor:          "amd",
 		GUI:                true,
+		HostAccess:         true,
 		EmulationPlatforms: "arm64",
 		Proxy:              "http://proxy.corp:3128",
 		NoProxy:            "localhost,.corp",
@@ -37,6 +38,9 @@ func TestWithStartSettingsCarriesEveryPerStartSetting(t *testing.T) {
 	}
 	if !got.GUIEnabled {
 		t.Error("GUIEnabled dropped: a reinstall would silently lose `enable-gui`")
+	}
+	if !got.HostAccess {
+		t.Error("HostAccess dropped: host.docker.internal would silently turn off")
 	}
 	if got.GPUVendor != "amd" {
 		t.Errorf("GPUVendor = %q", got.GPUVendor)

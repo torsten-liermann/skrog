@@ -51,8 +51,12 @@ type VsockDialer struct {
 	// A missing or unreadable file means no secret, as at construction.
 	SecretFile string
 
+	// RequireAuth refuses to dial or complete a handshake when no secret is
+	// available, rather than falling back to the unauthenticated v1 handshake.
+	RequireAuth bool
+
 	// dialHV overrides the transport dial in tests.
-	dialHV func(ctx context.Context, vmid guid.GUID) (io.ReadWriteCloser, error)
+	dialHV func(ctx context.Context, vmid guid.GUID, port uint32) (io.ReadWriteCloser, error)
 
 	// mu guards the discovery/failure cache. vmid is the verified utility VM,
 	// so registry enumeration is skipped per connection; a dial failure clears
@@ -127,9 +131,9 @@ func (d *VsockDialer) timeout() time.Duration {
 // at OS level after ~16s. Measured: an agent-less rootfs turned every docker
 // command into a 32s crawl. The goroutine is abandoned on timeout and closes
 // the connection if the OS ever completes it.
-func (d *VsockDialer) rawDial(ctx context.Context, vmid guid.GUID) (io.ReadWriteCloser, error) {
+func (d *VsockDialer) rawDial(ctx context.Context, vmid guid.GUID, port uint32) (io.ReadWriteCloser, error) {
 	if d.dialHV != nil {
-		return d.dialHV(ctx, vmid)
+		return d.dialHV(ctx, vmid, port)
 	}
 	type result struct {
 		conn *winio.HvsockConn
@@ -139,7 +143,7 @@ func (d *VsockDialer) rawDial(ctx context.Context, vmid guid.GUID) (io.ReadWrite
 	go func() {
 		conn, err := winio.Dial(ctx, &winio.HvsockAddr{
 			VMID:      vmid,
-			ServiceID: winio.VsockServiceID(d.port()),
+			ServiceID: winio.VsockServiceID(port),
 		})
 		ch <- result{conn, err}
 	}()
@@ -169,7 +173,11 @@ func (d *VsockDialer) rawDial(ctx context.Context, vmid guid.GUID) (io.ReadWrite
 // in the compute-system list, and the port space inside the WSL VM is shared
 // with every other distro.
 func (d *VsockDialer) dialVM(ctx context.Context, vmid guid.GUID) (io.ReadWriteCloser, error) {
-	conn, err := d.rawDial(ctx, vmid)
+	secret := d.secret()
+	if d.RequireAuth && secret == "" {
+		return nil, vsockproto.ErrSecretRequired
+	}
+	conn, err := d.rawDial(ctx, vmid, d.port())
 	if err != nil {
 		return nil, err
 	}
@@ -180,7 +188,12 @@ func (d *VsockDialer) dialVM(ctx context.Context, vmid guid.GUID) (io.ReadWriteC
 		dc.SetDeadline(time.Now().Add(d.timeout()))
 		defer dc.SetDeadline(time.Time{})
 	}
-	if _, err := vsockproto.ClientHandshake(conn, d.secret()); err != nil {
+	if d.RequireAuth {
+		_, err = vsockproto.ClientHandshakeAuth(conn, secret)
+	} else {
+		_, err = vsockproto.ClientHandshake(conn, secret)
+	}
+	if err != nil {
 		conn.Close()
 		return nil, err
 	}
@@ -200,6 +213,9 @@ func (d *VsockDialer) cooldown() time.Duration {
 
 // Dial implements Dialer.
 func (d *VsockDialer) Dial(ctx context.Context) (io.ReadWriteCloser, error) {
+	if d.RequireAuth && d.secret() == "" {
+		return nil, vsockproto.ErrSecretRequired
+	}
 	d.mu.Lock()
 	cached := d.vmid
 	coolingDown := !d.lastFailure.IsZero() && time.Since(d.lastFailure) < d.cooldown()

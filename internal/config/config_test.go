@@ -1,11 +1,14 @@
 package config
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/wslkit/skrog/internal/policy"
 )
 
 func TestDefaultsWhenNoFile(t *testing.T) {
@@ -114,6 +117,49 @@ func TestSetDataDirPointsAtTheRelocateCommand(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "skrog relocate") {
 		t.Errorf("the error should point at `skrog relocate`, got: %v", err)
+	}
+}
+
+func TestHostAccessSettingDefaultsOnAndSupportsOffAndLock(t *testing.T) {
+	dir := t.TempDir()
+	c, err := Load(dir)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if !c.HostAccess {
+		t.Error("default HostAccess = false, want true")
+	}
+	if v, err := Get(dir, KeyHostAccess); err != nil || v != "on" {
+		t.Errorf("Get(%s) = %q, %v; want on", KeyHostAccess, v, err)
+	}
+	all, err := All(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if all[KeyHostAccess] != "on" {
+		t.Errorf("All()[%s] = %q, want on", KeyHostAccess, all[KeyHostAccess])
+	}
+
+	if err := Set(dir, KeyHostAccess, "off"); err != nil {
+		t.Fatalf("Set off: %v", err)
+	}
+	if c, _ := Load(dir); c.HostAccess {
+		t.Error("HostAccess after Set off = true, want false")
+	}
+	if err := Set(dir, KeyHostAccess, "maybe"); err == nil {
+		t.Error("Set(maybe) accepted, want error")
+	}
+
+	// Machine policy can lock network.host-access to off.
+	if err := Set(dir, KeyHostAccess, "on"); err != nil {
+		t.Fatal(err)
+	}
+	withMachine(t, policy.ConfigLayer{Locked: map[string]string{KeyHostAccess: "off"}})
+	if c, err := Load(dir); err != nil || c.HostAccess {
+		t.Errorf("Load under machine lock off = %v, %v; want false", c.HostAccess, err)
+	}
+	if err := Set(dir, KeyHostAccess, "on"); !errors.Is(err, ErrLocked) {
+		t.Errorf("Set on under lock off = %v, want ErrLocked", err)
 	}
 }
 

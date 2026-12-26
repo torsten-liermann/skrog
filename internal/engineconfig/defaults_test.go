@@ -189,3 +189,93 @@ func TestApplyDefaultsLeavesUnsetInsecureRegistriesAlone(t *testing.T) {
 		}
 	}
 }
+
+func TestApplyDefaultsHostGatewayAddAndRemove(t *testing.T) {
+	f := newFakeDistro()
+	f.files[DefaultDaemonPath] = `{"userland-proxy": false}`
+	m := &Manager{WSL: f, Distro: "d", HostGateway: true}
+
+	added, err := m.ApplyDefaults(context.Background())
+	if err != nil {
+		t.Fatalf("ApplyDefaults(HostGateway=true): %v", err)
+	}
+	if len(added) != 1 || added[0] != HostGatewayIPKey {
+		t.Fatalf("added = %v, want [%s]", added, HostGatewayIPKey)
+	}
+	var cfg map[string]any
+	if err := json.Unmarshal([]byte(f.files[DefaultDaemonPath]), &cfg); err != nil {
+		t.Fatal(err)
+	}
+	if !isDefaultHostGateway(cfg[HostGatewayIPKey]) {
+		t.Fatalf("host-gateway-ips = %#v, want [%s]", cfg[HostGatewayIPKey], DefaultHostGatewayIP)
+	}
+
+	// Second start with HostGateway still on is a no-op.
+	f.ops = nil
+	if added, err := m.ApplyDefaults(context.Background()); err != nil || len(added) != 0 {
+		t.Fatalf("second ApplyDefaults = %v, %v", added, err)
+	}
+	if len(f.ops) != 1 || f.ops[0] != "read" {
+		t.Errorf("no-op start touched distro: ops = %v", f.ops)
+	}
+
+	// Turning HostGateway off takes Skrog's default away again.
+	m.HostGateway = false
+	f.ops = nil
+	added, err = m.ApplyDefaults(context.Background())
+	if err != nil {
+		t.Fatalf("ApplyDefaults(HostGateway=false): %v", err)
+	}
+	if len(added) != 0 {
+		t.Fatalf("added on removal = %v, want empty", added)
+	}
+	if strings.Contains(f.files[DefaultDaemonPath], HostGatewayIPKey) {
+		t.Fatalf("default host-gateway-ips was not removed: %s", f.files[DefaultDaemonPath])
+	}
+	if strings.Join(f.ops, ",") != "read,write-candidate,validate,backup,write-live" {
+		t.Errorf("removal ops = %v", f.ops)
+	}
+
+	// Next start with HostGateway still off is a no-op.
+	f.ops = nil
+	if added, err := m.ApplyDefaults(context.Background()); err != nil || len(added) != 0 {
+		t.Fatalf("third ApplyDefaults = %v, %v", added, err)
+	}
+	if len(f.ops) != 1 || f.ops[0] != "read" {
+		t.Errorf("no-op off start touched distro: ops = %v", f.ops)
+	}
+}
+
+func TestApplyDefaultsHostGatewayRespectsUserValue(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		daemon string
+	}{
+		{"custom host-gateway-ips", `{"userland-proxy": false, "host-gateway-ips": ["192.168.1.50"]}`},
+		{"multi-entry including default", `{"userland-proxy": false, "host-gateway-ips": ["10.255.255.253", "fd00::1"]}`},
+		{"legacy singular host-gateway-ip", `{"userland-proxy": false, "host-gateway-ip": "192.168.1.50"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFakeDistro()
+			f.files[DefaultDaemonPath] = tc.daemon
+			m := &Manager{WSL: f, Distro: "d", HostGateway: true}
+
+			if added, err := m.ApplyDefaults(context.Background()); err != nil || len(added) != 0 {
+				t.Fatalf("HostGateway=true: added=%v, err=%v", added, err)
+			}
+			if f.files[DefaultDaemonPath] != tc.daemon {
+				t.Errorf("HostGateway=true overwrote user value: %s", f.files[DefaultDaemonPath])
+			}
+
+			// Turning off must also leave the user-set value untouched.
+			m.HostGateway = false
+			f.ops = nil
+			if added, err := m.ApplyDefaults(context.Background()); err != nil || len(added) != 0 {
+				t.Fatalf("HostGateway=false: added=%v, err=%v", added, err)
+			}
+			if f.files[DefaultDaemonPath] != tc.daemon {
+				t.Errorf("HostGateway=false removed user value: %s", f.files[DefaultDaemonPath])
+			}
+		})
+	}
+}

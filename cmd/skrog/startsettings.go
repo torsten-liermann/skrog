@@ -39,6 +39,7 @@ func withStartSettings(opts provision.Options, c config.Config, hostCAs func() [
 	opts.GPUEnabled = c.GPU
 	opts.GPUVendor = c.GPUVendor
 	opts.GUIEnabled = c.GUI
+	opts.HostAccess = c.HostAccess
 	opts.EmulationPlatforms = c.EmulationPlatforms
 	if c.Proxy == config.ProxySystem {
 		opts.Network = systemNetConfig(c.NoProxy)

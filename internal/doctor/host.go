@@ -196,6 +196,10 @@ type Facts struct {
 	// GUI is the WSLg passthrough state (#582).
 	GUI GUIStatus
 
+	// HostAccess is host.docker.internal readiness: setting, agent version,
+	// loopback address, and nat PREROUTING DNAT rule.
+	HostAccess HostAccessInfo
+
 	// Cache is the registry cache's state (#576), or nil when it was not
 	// asked: the engine is down, or the caller supplied no probe.
 	Cache *regcache.Status
@@ -366,6 +370,7 @@ func Gather(ctx context.Context, opts GatherOptions) Facts {
 		AppVersion: opts.AppVersion,
 		Desired:    string(supervise.ReadDesired(stateDir)),
 		Session0:   Session0Info{AutostartConfigured: opts.AutostartConfigured},
+		HostAccess: HostAccessInfo{ConfigEnabled: config.Defaults().HostAccess},
 
 		AutostartIntent:       opts.AutostartIntent,
 		enableAutostart:       opts.EnableAutostart,
@@ -395,6 +400,7 @@ func Gather(ctx context.Context, opts GatherOptions) Facts {
 		f.EngineIdle = supervise.ReadEngineState(stateDir) == supervise.EngineIdle
 		f.GPU.EngineInstalled = true
 		f.GUI.EngineInstalled = true
+		f.HostAccess.EngineInstalled = true
 	}
 	f.SupervisorHeld = supervise.Held(stateDir)
 	f.StartFailure = supervise.ReadStartFailure(stateDir)
@@ -422,6 +428,7 @@ func Gather(ctx context.Context, opts GatherOptions) Facts {
 		f.DiskWarnBelow = c.DiskWarnBelow
 		f.EmulationPlatforms = c.EmulationPlatforms
 		f.PublishScopeLAN = c.PublishScope == config.PublishScopeLAN
+		f.HostAccess.ConfigEnabled = c.HostAccess
 		f.AuditEventLog = c.AuditEventLog
 	}
 
@@ -440,6 +447,17 @@ func Gather(ctx context.Context, opts GatherOptions) Facts {
 			f.GUI.Probed = true
 			f.GUI.Sockets, f.GUI.ProbeErr = p.GUISockets(ctx, pOpts)
 			f.GUI.SpecInstalled = p.GUISpecInstalled(ctx, pOpts)
+		}
+		// Same gate (#82): probing the distro for host.docker.internal runs
+		// only when the engine is already up and the setting is on.
+		if f.HostAccess.ConfigEnabled {
+			f.HostAccess.Probed = true
+			st, err := p.ProbeHostAccess(ctx, pOpts)
+			f.HostAccess.AgentVersion = st.AgentVersion
+			f.HostAccess.EngineStarted = st.EngineStarted
+			f.HostAccess.AddrPresent = st.AddrPresent
+			f.HostAccess.RulePresent = st.RulePresent
+			f.HostAccess.ProbeErr = err
 		}
 		// Same gate, same reason (#82): reading the handler table execs in the
 		// distro, and doctor must never boot a stopped one to answer.

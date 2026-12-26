@@ -90,6 +90,13 @@ type Server struct {
 	// typed.
 	DistroResolve func(distro string, paths []string) ([]string, error)
 
+	// HostAccess reports whether host.docker.internal is active for the
+	// running engine. When non-nil and returning true, container-create
+	// requests get "host.docker.internal:host-gateway" in HostConfig.ExtraHosts
+	// unless already present or the network mode is host, none, or
+	// container:<id>.
+	HostAccess func() bool
+
 	wg sync.WaitGroup
 
 	mu     sync.Mutex
@@ -251,6 +258,10 @@ func (s *Server) handle(ctx context.Context, client net.Conn) {
 				}
 			}
 		}
+	}
+
+	if s.HostAccess != nil {
+		client = hostAccessConn{Conn: client, active: s.HostAccess}
 	}
 
 	handler := s.Handler

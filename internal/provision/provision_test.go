@@ -957,7 +957,10 @@ func TestEnsureAgentSecretGatedOnAgentVersion(t *testing.T) {
 		version    string
 		wantSecret bool
 	}{
+		{"skrog-agent/3", true},
 		{"skrog-agent/2", true},
+		{"skrog-agent/10", true},
+		{"hawser-agent/2", true},
 		{"skrog-agent/1", false},
 		{"", false},
 	} {

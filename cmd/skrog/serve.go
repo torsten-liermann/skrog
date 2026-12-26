@@ -142,6 +142,7 @@ flags:
 	srv := &pipeproxy.Server{
 		// Docker API clients: tell them why the engine is not there (#609).
 		DialFailureReply: true,
+		HostAccess:       func() bool { return provision.HostAccessActiveFile(opts.StateDir) },
 		Logger:           log,
 		Handler:          pipeproxy.RewriteBindsProvenanced(auditor, watcher, prov),
 		Dialer:           dialer,

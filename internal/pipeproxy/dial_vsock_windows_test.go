@@ -19,7 +19,7 @@ import (
 // fakeHV lets tests script the transport without a VM.
 func fakeHV(d *VsockDialer, fn func() (io.ReadWriteCloser, error)) *int {
 	calls := new(int)
-	d.dialHV = func(ctx context.Context, vmid guid.GUID) (io.ReadWriteCloser, error) {
+	d.dialHV = func(ctx context.Context, vmid guid.GUID, port uint32) (io.ReadWriteCloser, error) {
 		*calls++
 		return fn()
 	}
@@ -116,5 +116,55 @@ func TestVsockDialerReadsTheSecretFileOnEachDial(t *testing.T) {
 	conn.Close()
 	if err := <-agentErrs; err != nil {
 		t.Errorf("agent side of the handshake: %v", err)
+	}
+}
+
+func TestVsockDialerRequireAuthAndPort(t *testing.T) {
+	const secret = "0123456789abcdef"
+	path := filepath.Join(t.TempDir(), "agent-secret")
+	d := &VsockDialer{
+		Port:        vsockproto.HostAccessPort,
+		Cooldown:    -1,
+		SecretFile:  path,
+		RequireAuth: true,
+	}
+
+	var dialedPorts []uint32
+	agentErrs := make(chan error, 2)
+	d.dialHV = func(ctx context.Context, vmid guid.GUID, port uint32) (io.ReadWriteCloser, error) {
+		dialedPorts = append(dialedPorts, port)
+		client, agent := net.Pipe()
+		go func() {
+			agentErrs <- vsockproto.ServerHandshakeAuth(agent, "skrog-agent/3", secret)
+			agent.Close()
+		}()
+		return client, nil
+	}
+
+	// Without a secret file, RequireAuth refuses immediately without dialing.
+	if _, err := d.Dial(context.Background()); !errors.Is(err, vsockproto.ErrSecretRequired) {
+		t.Fatalf("Dial without secret = %v, want ErrSecretRequired", err)
+	}
+	if _, err := d.dialVM(context.Background(), guid.GUID{}); !errors.Is(err, vsockproto.ErrSecretRequired) {
+		t.Fatalf("dialVM without secret = %v, want ErrSecretRequired", err)
+	}
+	if len(dialedPorts) != 0 {
+		t.Fatalf("transport was dialed %d times despite missing secret", len(dialedPorts))
+	}
+
+	// Once the secret exists, dialVM dials HostAccessPort with mutual auth.
+	if err := os.WriteFile(path, []byte(secret+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	conn, err := d.dialVM(context.Background(), guid.GUID{})
+	if err != nil {
+		t.Fatalf("dialVM with secret: %v", err)
+	}
+	conn.Close()
+	if err := <-agentErrs; err != nil {
+		t.Errorf("agent handshake: %v", err)
+	}
+	if len(dialedPorts) != 1 || dialedPorts[0] != vsockproto.HostAccessPort {
+		t.Errorf("dialed ports = %v, want [%#x]", dialedPorts, vsockproto.HostAccessPort)
 	}
 }

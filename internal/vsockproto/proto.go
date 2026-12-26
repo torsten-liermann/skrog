@@ -24,6 +24,7 @@ import (
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"strings"
@@ -33,6 +34,14 @@ import (
 // a full 32-bit space with no well-known registry, so an implausible value is
 // the collision strategy.
 const Port uint32 = 0x68617773
+
+// HostAccessPort is the second vsock port used by the host.docker.internal
+// reverse channel: adjacent to Port (ASCII "hawt").
+const HostAccessPort uint32 = 0x68617774
+
+// ErrSecretRequired is returned when an operation requires mutual
+// authentication and no shared secret was provided.
+var ErrSecretRequired = errors.New("vsockproto: shared secret required")
 
 const (
 	hello     = "SKROG/1\n"
@@ -59,7 +68,7 @@ func readLine(r io.Reader) (string, error) {
 		}
 		b.WriteByte(buf[0])
 	}
-	return "", fmt.Errorf("handshake line exceeds %d bytes", maxLine)
+	return "", fmt.Errorf("protocol line exceeds %d bytes", maxLine)
 }
 
 func nonce() (string, error) {
@@ -187,4 +196,22 @@ func ClientHandshake(c io.ReadWriter, secret string) (string, error) {
 		return "", fmt.Errorf("agent failed authentication")
 	}
 	return identity, nil
+}
+
+// ServerHandshakeAuth runs the mutually authenticated handshake, refusing an
+// empty secret rather than falling back to the unauthenticated v1 form.
+func ServerHandshakeAuth(c io.ReadWriter, identity, secret string) error {
+	if secret == "" {
+		return ErrSecretRequired
+	}
+	return ServerHandshake(c, identity, secret)
+}
+
+// ClientHandshakeAuth runs the mutually authenticated handshake, refusing an
+// empty secret rather than accepting the unauthenticated v1 form.
+func ClientHandshakeAuth(c io.ReadWriter, secret string) (string, error) {
+	if secret == "" {
+		return "", ErrSecretRequired
+	}
+	return ClientHandshake(c, secret)
 }
