@@ -20,6 +20,7 @@ import (
 	"github.com/wslkit/skrog/internal/provision"
 	"github.com/wslkit/skrog/internal/supervise"
 	tgt "github.com/wslkit/skrog/internal/target"
+	"github.com/wslkit/skrog/internal/winproxy"
 	"github.com/wslkit/skrog/internal/wsl"
 )
 
@@ -107,11 +108,14 @@ flags:
 		return code
 	}
 
+	resolvedSD := optsWithResolvedStateDir(opts).StateDir
+	winproxy.SetStateDir(resolvedSD)
+
 	// Signature verification is opt-in (#147) and lives in config so a fleet
 	// sets it once. --no-verify-signature turns it off for one install and says
 	// so out loud, because an unlogged bypass of a security check is worse than
 	// not having the check.
-	if c, err := config.Load(optsWithResolvedStateDir(opts).StateDir); err == nil && c.VerifySignature {
+	if c, err := config.Load(resolvedSD); err == nil && c.VerifySignature {
 		if *noVerifySig {
 			log.Warn("skipping the rootfs signature check (--no-verify-signature); " +
 				"the SHA-256 pin is still enforced")

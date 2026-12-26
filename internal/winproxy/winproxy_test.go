@@ -27,6 +27,27 @@ func TestProxyURL(t *testing.T) {
 	}
 }
 
+func TestProxyURLForScheme(t *testing.T) {
+	cases := []struct {
+		raw, scheme, want string
+	}{
+		{"http=web.corp:8080;https=secure.corp:8443", "http", "http://web.corp:8080"},
+		{"http=web.corp:8080;https=secure.corp:8443", "https", "http://secure.corp:8443"},
+		{"http=web.corp:8080;https=secure.corp:8443", "", "http://secure.corp:8443"},
+		{"https=secure.corp:8443", "http", "http://secure.corp:8443"},
+		{"http=web.corp:8080", "https", "http://web.corp:8080"},
+		{"proxy.corp:8080", "http", "http://proxy.corp:8080"},
+		{"proxy.corp:8080", "https", "http://proxy.corp:8080"},
+		{"ftp=ftp.corp:21", "http", ""},
+		{"http=http://web.corp:8080;https=https://tls.corp:443", "https", "https://tls.corp:443"},
+	}
+	for _, tc := range cases {
+		if got := proxyURLForScheme(tc.raw, tc.scheme); got != tc.want {
+			t.Errorf("proxyURLForScheme(%q, %q) = %q, want %q", tc.raw, tc.scheme, got, tc.want)
+		}
+	}
+}
+
 func TestNoProxy(t *testing.T) {
 	cases := []struct {
 		in, want string

@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/wslkit/skrog/internal/upgrade"
@@ -184,5 +185,54 @@ func TestStageRefusesAZipWithNoBinaries(t *testing.T) {
 	err := f.Stage(context.Background(), "0.4.2", "amd64", t.TempDir())
 	if err == nil || !strings.Contains(err.Error(), "contained none of") {
 		t.Errorf("want a clear error for a zip with no binaries, got: %v", err)
+	}
+}
+
+func TestFetcherUsesSharedProxyClient(t *testing.T) {
+	for _, k := range []string{"HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy", "NO_PROXY", "no_proxy"} {
+		t.Setenv(k, "")
+	}
+	t.Setenv("ProgramData", t.TempDir())
+
+	z := releaseZip(t, map[string]string{"skrog.exe": "proxied-skrog"})
+	asset := upgrade.AssetName("0.4.2", "amd64")
+	sum := sha256.Sum256(z)
+	sums := fmt.Sprintf("%s  %s\n", hex.EncodeToString(sum[:]), asset)
+
+	var hits atomic.Int32
+	proxySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/SHA256SUMS"):
+			w.Write([]byte(sums))
+		case strings.HasSuffix(r.URL.Path, asset):
+			w.Write(z)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer proxySrv.Close()
+
+	local := t.TempDir()
+	t.Setenv("LOCALAPPDATA", local)
+	stateDir := filepath.Join(local, "Skrog")
+	if err := os.MkdirAll(stateDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(stateDir, "config.json"),
+		[]byte(`{"network.proxy": "`+proxySrv.URL+`"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	dir := t.TempDir()
+	f := &upgrade.Fetcher{Base: "http://downloads.example.test"}
+	if err := f.Stage(context.Background(), "0.4.2", "amd64", dir); err != nil {
+		t.Fatalf("Fetcher.Stage via proxy: %v", err)
+	}
+	if hits.Load() != 2 {
+		t.Errorf("proxy hits = %d, want 2 (SHA256SUMS and zip)", hits.Load())
+	}
+	if b, err := os.ReadFile(filepath.Join(dir, "skrog.exe")); err != nil || string(b) != "proxied-skrog" {
+		t.Errorf("skrog.exe = %q (err %v), want proxied-skrog", b, err)
 	}
 }

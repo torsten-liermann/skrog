@@ -12,6 +12,8 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
+
+	"github.com/wslkit/skrog/internal/winproxy"
 )
 
 // ErrChecksumMismatch reports a download whose contents do not match the pinned
@@ -81,7 +83,7 @@ func (o Options) open(ctx context.Context, url string) (io.ReadCloser, error) {
 	}
 	client := o.HTTPClient
 	if client == nil {
-		client = http.DefaultClient
+		client = winproxy.HTTPClient()
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
