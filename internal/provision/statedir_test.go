@@ -24,6 +24,7 @@ func TestEveryStateFileIsClassified(t *testing.T) {
 		"manifest.json",          // Provisioner.manifestPath
 		"distro",                 // Options.DataDir default
 		"rootfs",                 // rootfs cache dir
+		"offline-extract",        // cmd/skrog/installsource.go MkdirTemp
 		"snapshots", "profiles", "active-profile", "remotes", "last-prune",
 	}
 	found := map[string]string{}
@@ -60,17 +61,18 @@ func TestEveryStateFileIsClassified(t *testing.T) {
 
 func TestStateEntryClassSeesThroughSuffixes(t *testing.T) {
 	for name, want := range map[string]stateClass{
-		"supervisor-stats.json.tmp": stateRemove, // #577's leftover
-		"manifest.json.tmp":         stateRemove,
-		"supervisor.log.3":          stateRemove,
-		"audit.log.1":               stateUserData,
-		"rootfs":                    stateCache,
+		"supervisor-stats.json.tmp":  stateRemove, // #577's leftover
+		"manifest.json.tmp":          stateRemove,
+		"offline-extract.123456.tmp": stateRemove,
+		"supervisor.log.3":           stateRemove,
+		"audit.log.1":                stateUserData,
+		"rootfs":                     stateCache,
 	} {
 		if got, ok := stateEntryClass(name); !ok || got != want {
 			t.Errorf("stateEntryClass(%q) = %v, %v; want %v", name, got, ok, want)
 		}
 	}
-	for _, name := range []string{"notes.txt", "my-backup", ".tmp", "audit"} {
+	for _, name := range []string{"notes.txt", "my-backup", ".tmp", "audit", "offline"} {
 		if _, ok := stateEntryClass(name); ok {
 			t.Errorf("%q should be unknown", name)
 		}
@@ -164,5 +166,34 @@ func TestRemoveStatePurgeEmptiesAndRemovesTheDir(t *testing.T) {
 func TestRemoveStateMissingDirIsFine(t *testing.T) {
 	if _, err := RemoveState(filepath.Join(t.TempDir(), "never"), false, false); err != nil {
 		t.Errorf("missing state dir: %v", err)
+	}
+}
+
+func TestRemoveStateRemovesOfflineExtractTempAndKeepsUserOfflineDir(t *testing.T) {
+	dir := t.TempDir()
+	scratch, err := os.MkdirTemp(dir, "offline-extract.*.tmp")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(scratch, "rootfs.tar.gz"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	writeState(t, dir, "offline/bundle.zip")
+
+	res, err := RemoveState(dir, false, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(scratch); !os.IsNotExist(err) {
+		t.Errorf("leftover offline scratch dir %s survived RemoveState: %v", scratch, err)
+	}
+	if strings.Join(res.Removed, " ") != filepath.Base(scratch) {
+		t.Errorf("Removed = %v, want [%s]", res.Removed, filepath.Base(scratch))
+	}
+	if strings.Join(res.Unknown, " ") != "offline" {
+		t.Errorf("Unknown = %v, want [offline]", res.Unknown)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "offline", "bundle.zip")); err != nil {
+		t.Errorf("user offline bundle was removed: %v", err)
 	}
 }

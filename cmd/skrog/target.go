@@ -158,6 +158,9 @@ func targetCreate(ctx context.Context, base, name string, f createFlags) int {
 	opts, cleanup, code := applyInstallSource(opts, f.src, log)
 	defer cleanup()
 	if code != exitOK {
+		// Offline extraction may have created l.StateDir before failing;
+		// leaving it would make `target list` show an engine that never existed.
+		_ = os.RemoveAll(l.StateDir)
 		return code
 	}
 
