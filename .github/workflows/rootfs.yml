@@ -20,7 +20,7 @@ jobs:
     name: shellcheck
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       # Same invocation as scripts/lint.ps1 and the pre-commit hook: -x follows
       # `source=` directives, -P SCRIPTDIR resolves them next to each script
       # (versions.env sits beside build.sh, not in the working directory).
@@ -62,7 +62,7 @@ jobs:
           - arch: arm64
             runner: ubuntu-24.04-arm
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       # Compiling the engine is ~4 min of the job; assembling the rootfs is
       # seconds. Cache only the binaries, keyed on what actually determines
@@ -78,7 +78,7 @@ jobs:
       # pinned version either way.
       - name: engine binary cache
         id: engine-cache
-        uses: actions/cache@v6
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: engine-bin
           key: engine-bin-${{ runner.os }}-${{ matrix.arch }}-${{ hashFiles('guest/rootfs/versions.env', 'guest/rootfs/build-engine.sh') }}
@@ -113,7 +113,7 @@ jobs:
       - name: foreign-architecture containers run under emulation
         run: ./guest/rootfs/emulation-test.sh "$GITHUB_WORKSPACE/out"
 
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: skrog-rootfs-${{ matrix.arch }}
           path: out/
@@ -139,7 +139,7 @@ jobs:
       # architecture, so they cannot collide, and one `gh release upload`
       # attaches the whole set -- which is what makes a rootfs release atomic
       # rather than "amd64 is up, arm64 is coming".
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           pattern: skrog-rootfs-*
           merge-multiple: true
@@ -149,11 +149,11 @@ jobs:
       # be tied to this workflow and commit independently of the sha256 pin in
       # internal/release/manifest.json. Tampering that also edits the manifest
       # still fails this check.
-      - uses: actions/attest-build-provenance@v4
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4
         with:
           subject-path: 'out/*'
 
-      - uses: sigstore/cosign-installer@v3
+      - uses: sigstore/cosign-installer@398d4b0eeef1380460a10c8013a76f728fb906ac # v3
       # One signature per checksum file, because there is one per architecture
       # now. `sums=$(ls out/*.tar.gz.sha256)` was a single unquoted assignment
       # that silently became "file1 file2" the moment a second architecture
