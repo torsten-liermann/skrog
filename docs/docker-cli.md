@@ -268,6 +268,12 @@ not left pointing at a missing helper. (Plain `skrog uninstall` removes the
 engine but keeps the CLI bundle, so you can keep the CLI while reinstalling the
 engine; `skrog uninstall --purge` removes both.)
 
+Plugins you installed or replaced yourself in `~/.docker/cli-plugins` are left
+untouched by both `skrog cli install` and uninstall (`skrog cli uninstall` or
+`skrog uninstall --purge`). Skrog only overwrites or removes a plugin whose
+SHA-256 matches what it recorded at install (or, for a CLI bundle installed
+before that record existed, the version pinned in this build).
+
 ## Architecture note: where each binary comes from
 
 Both architectures get all five tools, but **not from the same place**, and the

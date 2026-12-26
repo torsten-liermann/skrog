@@ -40,6 +40,13 @@ func runCLI(args []string) int {
 // directory Skrog puts on PATH.
 func cliBinDir(stateDir string) string { return filepath.Join(stateDir, "bin") }
 
+// Overridable in tests so CLI bundle tests stay hermetic.
+var (
+	loadCLIManifest    = dockercli.Load
+	removeFromUserPath = dockercli.RemoveFromUserPath
+	userPathContains   = dockercli.UserPathContains
+)
+
 // cliPluginDir is docker's cli-plugins directory, honoring DOCKER_CONFIG.
 func cliPluginDir() string {
 	if d := os.Getenv("DOCKER_CONFIG"); d != "" {
@@ -88,7 +95,7 @@ flags:
 	pluginDir := cliPluginDir()
 	log := cliLogger(false)
 
-	m, err := dockercli.Load()
+	m, err := loadCLIManifest()
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "skrog: %v\n", err)
 		return exitError
@@ -111,6 +118,12 @@ flags:
 	fmt.Printf("\nInstalled the Docker CLI bundle (%s):\n\n", dockercli.HostArch())
 	for _, t := range res.Installed {
 		fmt.Printf("  %-10s %-8s  %s\n", t.Name, t.Version, t.Path)
+	}
+	if len(res.Kept) > 0 {
+		fmt.Println()
+		for _, k := range res.Kept {
+			fmt.Printf("Kept existing %s plugin (not installed by Skrog); remove %s and run `skrog cli install` again to install the bundled version.\n", k.Name, k.Path)
+		}
 	}
 	if len(res.Skipped) > 0 {
 		fmt.Printf("\nNot available for %s in this build: %s\n",
@@ -152,14 +165,16 @@ func runCLIStatus(args []string) int {
 	binDir := cliBinDir(opts.StateDir)
 	pluginDir := cliPluginDir()
 
-	m, err := dockercli.Load()
+	m, err := loadCLIManifest()
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "skrog: %v\n", err)
 		return exitError
 	}
 
 	arch := dockercli.HostArch()
+	rec, _ := dockercli.LoadPluginRecord(binDir)
 	report := cliStatusJSON{Arch: arch, BinDir: binDir, Tools: []cliToolJSON{}}
+	userOwned := map[string]bool{}
 	anyMissing := false
 	for _, c := range m.Components {
 		dir := binDir
@@ -171,14 +186,25 @@ func runCLIStatus(args []string) int {
 			Name: c.Name, Version: c.Version, Role: string(c.Role), Path: path,
 			Available: c.Published(arch),
 		}
-		if _, err := os.Stat(path); err == nil {
+		if c.Role == dockercli.RolePlugin {
+			switch rec.Ownership(c, pluginDir) {
+			case dockercli.PluginSkrog:
+				t.Installed = true
+			case dockercli.PluginUser:
+				userOwned[c.Name] = true
+			default:
+				if t.Available {
+					anyMissing = true
+				}
+			}
+		} else if _, err := os.Stat(path); err == nil {
 			t.Installed = true
 		} else if t.Available {
 			anyMissing = true
 		}
 		report.Tools = append(report.Tools, t)
 	}
-	report.OnPath, _ = dockercli.UserPathContains(binDir)
+	report.OnPath, _ = userPathContains(binDir)
 	if active, err := exec.LookPath("docker"); err == nil {
 		report.ActiveDocker = active
 	}
@@ -200,6 +226,9 @@ func runCLIStatus(args []string) int {
 		switch {
 		case t.Installed:
 			state = "installed"
+		case userOwned[t.Name]:
+			// The version is the bundle's, not that of the user's file.
+			state, t.Version = "user-installed", "-"
 		case !t.Available:
 			state = "n/a for " + arch
 		}
@@ -251,7 +280,7 @@ func removeCLIBundle(stateDir string) error {
 		out:            os.Stdout,
 		errOut:         os.Stderr,
 		pluginDir:      cliPluginDir(),
-		removeFromPath: dockercli.RemoveFromUserPath,
+		removeFromPath: removeFromUserPath,
 		removeAll:      os.RemoveAll,
 		lookPath:       exec.LookPath,
 	})
@@ -260,7 +289,7 @@ func removeCLIBundle(stateDir string) error {
 func removeCLIBundleWith(stateDir string, deps cliBundleRemoval) error {
 	binDir := cliBinDir(stateDir)
 
-	m, _ := dockercli.Load()
+	m, _ := loadCLIManifest()
 
 	// Check before removing binDir so `skrog uninstall --purge` does not touch
 	// credsStore on machines where `skrog cli install` was never run.
@@ -268,13 +297,11 @@ func removeCLIBundleWith(stateDir string, deps cliBundleRemoval) error {
 	_, err := os.Stat(helperPath)
 	hadHelper := err == nil
 
-	// Remove the plugins we placed (leave any the user put there themselves).
-	if m != nil && deps.pluginDir != "" {
-		for _, c := range m.Components {
-			if c.Role == dockercli.RolePlugin {
-				os.Remove(filepath.Join(deps.pluginDir, c.Target))
-			}
-		}
+	// Remove only the plugins we placed; leave any the user installed or
+	// replaced themselves. Must run before binDir (and its plugins.json) is
+	// removed.
+	for _, k := range dockercli.RemovePlugins(m, binDir, deps.pluginDir) {
+		fmt.Fprintf(deps.out, "Kept %s (not installed by Skrog).\n", k.Path)
 	}
 	// Take our bin dir off PATH, then remove it.
 	if removed, err := deps.removeFromPath(binDir); err != nil {

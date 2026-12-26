@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 )
 
 // licenseFS carries each upstream project's LICENSE text, embedded so the
@@ -65,22 +66,43 @@ type Result struct {
 	// the caller can report an honest partial install (e.g. arm64 before an
 	// upstream ships an arm64 binary) rather than silently omitting them.
 	Skipped []string
+	// Kept lists existing user-owned plugins that Stage left untouched rather
+	// than overwriting.
+	Kept []KeptPlugin
 }
 
 // Stage fetches, verifies, and places every CLI tool published for the target
 // architecture. It is idempotent: a cached, checksum-matching download is
 // reused, and placement overwrites in place, so re-running upgrades cleanly.
+// Existing plugin files that belong to the user are kept untouched.
 func Stage(ctx context.Context, m *Manifest, opts Options) (Result, error) {
 	arch := opts.arch()
 	var res Result
+
+	// Snapshot the existing record once so an upgrade from a pre-record
+	// install can still match all plugins against the manifest before
+	// plugins.json is created on the first placement.
+	rec, _ := LoadPluginRecord(opts.BinDir)
+	recorded := make(map[string]string, len(rec.hashes))
+	for k, v := range rec.hashes {
+		recorded[k] = v
+	}
 
 	for _, c := range m.Components {
 		if !c.Published(arch) {
 			res.Skipped = append(res.Skipped, c.Name)
 			continue
 		}
-		asset := c.Arch[arch]
+		dest, err := opts.placement(c)
+		if err != nil {
+			return res, err
+		}
+		if c.Role == RolePlugin && rec.Ownership(c, opts.PluginDir) == PluginUser {
+			res.Kept = append(res.Kept, KeptPlugin{Name: c.Name, Path: dest})
+			continue
+		}
 
+		asset := c.Arch[arch]
 		ext := ".exe"
 		if asset.ZipEntry != "" {
 			ext = ".zip"
@@ -91,16 +113,26 @@ func Stage(ctx context.Context, m *Manifest, opts Options) (Result, error) {
 			return res, fmt.Errorf("%s: %w", c.Name, err)
 		}
 
-		dest, err := opts.placement(c)
-		if err != nil {
-			return res, err
-		}
 		if asset.ZipEntry != "" {
 			if err := extractZipEntry(cached, asset.ZipEntry, dest); err != nil {
 				return res, fmt.Errorf("%s: %w", c.Name, err)
 			}
 		} else if err := copyFile(cached, dest, 0o755); err != nil {
 			return res, fmt.Errorf("%s: placing binary: %w", c.Name, err)
+		}
+
+		if c.Role == RolePlugin {
+			sum := strings.ToLower(strings.TrimSpace(asset.SHA256))
+			if asset.ZipEntry != "" {
+				sum, err = fileSHA256(dest)
+				if err != nil {
+					return res, fmt.Errorf("%s: hashing plugin: %w", c.Name, err)
+				}
+			}
+			recorded[c.Target] = sum
+			if err := savePluginRecord(opts.BinDir, recorded); err != nil {
+				return res, fmt.Errorf("%s: recording plugin: %w", c.Name, err)
+			}
 		}
 
 		if err := opts.writeLicense(c); err != nil {
