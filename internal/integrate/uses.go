@@ -33,6 +33,9 @@ const usesScript = `for f in /var/lib/docker/containers/*/hostconfig.json /var/l
 // integrated, distro's files. It runs in the engine distro, so only call it
 // with the engine up.
 func (m *Manager) Uses(ctx context.Context, engineDistro string) ([]Use, error) {
+	if err := m.requireStateDir(); err != nil {
+		return nil, err
+	}
 	out, err := m.WSL.Exec(ctx, engineDistro, "root", "sh", "-c", usesScript)
 	if err != nil {
 		return nil, err

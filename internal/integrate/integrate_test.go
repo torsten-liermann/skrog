@@ -1,10 +1,13 @@
 package integrate
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
 	"log/slog"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -290,5 +293,52 @@ func TestRawIntegrateStopsAGatedRelay(t *testing.T) {
 	last := strings.Join(f.execs[len(f.execs)-1], " ")
 	if !strings.Contains(last, "kill") || !strings.Contains(last, "rm -rf "+RelayDir) {
 		t.Errorf("raw integrate did not stop and delete the relay: %s", last)
+	}
+}
+
+// An unset StateDir must be refused rather than silently reading or writing
+// integrations.json in the current working directory.
+func TestManagerRefusesEmptyStateDir(t *testing.T) {
+	cwd := t.TempDir()
+	t.Chdir(cwd)
+	for _, name := range []string{"integrations.json", "integrations-gated.json"} {
+		if err := os.WriteFile(filepath.Join(cwd, name), []byte(`["Ubuntu"]`+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	var logBuf bytes.Buffer
+	f := &fakeWSL{distros: []wsl.Distro{{Name: "Ubuntu", Version: 2}, {Name: "skrog-engine", Version: 2}}}
+	m := &Manager{WSL: f, Logger: slog.New(slog.NewTextHandler(&logBuf, nil))}
+	ctx := context.Background()
+
+	if _, err := m.List(); err == nil || !strings.Contains(err.Error(), "state") {
+		t.Errorf("List() err = %v; want error about missing state dir", err)
+	}
+	if _, err := m.RawCount(); err == nil || !strings.Contains(err.Error(), "state") {
+		t.Errorf("RawCount() err = %v; want error about missing state dir", err)
+	}
+	if m.Gated("Ubuntu") {
+		t.Error("Gated read integrations-gated.json from the working directory")
+	}
+	if err := m.Integrate(ctx, "Ubuntu", "skrog-engine", "/s"); err == nil || !strings.Contains(err.Error(), "state") {
+		t.Errorf("Integrate() err = %v; want error about missing state dir", err)
+	}
+	if err := m.IntegrateGated(ctx, "Ubuntu", "skrog-engine", gatedRelay()); err == nil || !strings.Contains(err.Error(), "state") {
+		t.Errorf("IntegrateGated() err = %v; want error about missing state dir", err)
+	}
+	if err := m.Remove(ctx, "Ubuntu"); err == nil || !strings.Contains(err.Error(), "state") {
+		t.Errorf("Remove() err = %v; want error about missing state dir", err)
+	}
+	if _, err := m.Uses(ctx, "skrog-engine"); err == nil || !strings.Contains(err.Error(), "state") {
+		t.Errorf("Uses() err = %v; want error about missing state dir", err)
+	}
+
+	m.RemoveAll(ctx)
+	if !strings.Contains(logBuf.String(), "state") {
+		t.Errorf("RemoveAll did not warn about missing state dir; log = %q", logBuf.String())
+	}
+	if len(f.execs) != 0 {
+		t.Errorf("empty StateDir still ran WSL commands: %v", f.execs)
 	}
 }
