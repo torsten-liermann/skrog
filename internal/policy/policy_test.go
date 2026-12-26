@@ -122,10 +122,29 @@ func TestAllowBindSources(t *testing.T) {
 		for _, b := range []string{
 			`{"HostConfig":{"Binds":["C:\\work\\proj:/app"]}}`,
 			`{"HostConfig":{"Binds":["c:/work/proj:/app"]}}`,
+			`{"HostConfig":{"Binds":["//c/work/proj:/app"]}}`,
 			`{"HostConfig":{"Mounts":[{"Type":"bind","Source":"C:/WORK/x","Target":"/x"}]}}`,
+			`{"HostConfig":{"Mounts":[{"Type":"bind","Source":"//C/work/x","Target":"/x"}]}}`,
 		} {
 			if d := r.EvaluateCreate(create(t, b)); d.Denied {
 				t.Errorf("%s should pass: %s", b, d.Reason)
+			}
+		}
+	})
+
+	t.Run("double-slash socket and outside MSYS paths are denied", func(t *testing.T) {
+		for _, b := range []string{
+			`{"HostConfig":{"Binds":["//var/run/docker.sock:/var/run/docker.sock:rw"]}}`,
+			`{"HostConfig":{"Binds":["//run/docker.sock:/var/run/docker.sock:rw"]}}`,
+			`{"HostConfig":{"Mounts":[{"Type":"bind","Source":"//var/run/docker.sock","Target":"/var/run/docker.sock"}]}}`,
+			`{"HostConfig":{"Binds":["//c/secrets:/s"]}}`,
+			`{"HostConfig":{"Binds":["//c/work/../secrets:/s"]}}`,
+			`{"HostConfig":{"Binds":["//c/workshop:/w"]}}`,
+			`{"HostConfig":{"Binds":["\\\\c\\work\\proj:/app"]}}`,
+			`{"HostConfig":{"Binds":["//c\\work\\proj:/app"]}}`,
+		} {
+			if d := r.EvaluateCreate(create(t, b)); !d.Denied {
+				t.Errorf("%s should be denied by allow-bind-sources", b)
 			}
 		}
 	})

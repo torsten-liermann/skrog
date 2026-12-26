@@ -301,17 +301,80 @@ func TestRewriteRejectsUNCBind(t *testing.T) {
 	addr, stop := startRewriteProxy(t, engine.dialer())
 	defer stop()
 
-	resp := postCreate(t, addr, "/v1.55/containers/create",
-		`{"HostConfig":{"Binds":["\\\\server\\share:/app"]}}`)
-
-	if !strings.Contains(resp, "400") {
-		t.Errorf("expected a 400 response, got:\n%s", resp)
-	}
-	if !strings.Contains(resp, "UNC") {
-		t.Errorf("error message should mention UNC, got:\n%s", resp)
+	for _, body := range []string{
+		`{"HostConfig":{"Binds":["\\\\server\\share:/app"]}}`,
+		`{"HostConfig":{"Binds":["//server/share:/app"]}}`,
+		`{"HostConfig":{"Binds":["//wsl.localhost/Ubuntu/home:/app"]}}`,
+		`{"HostConfig":{"Binds":["\\\\var\\run\\docker.sock:/var/run/docker.sock"]}}`,
+	} {
+		resp := postCreate(t, addr, "/v1.55/containers/create", body)
+		if !strings.Contains(resp, "400") {
+			t.Errorf("%s: expected a 400 response, got:\n%s", body, resp)
+		}
+		if !strings.Contains(resp, "UNC") {
+			t.Errorf("%s: error message should mention UNC, got:\n%s", body, resp)
+		}
 	}
 	if len(engine.requests()) != 0 {
 		t.Errorf("bad request was forwarded to the engine: %+v", engine.requests())
+	}
+}
+
+func TestRewriteTranslatesDoubleSlashSocketAndMSYSBinds(t *testing.T) {
+	// Testcontainers for Java mounts the engine socket into Ryuk with two
+	// leading slashes, and Git Bash users pass //c/... to prevent MSYS path
+	// conversion. Both must translate in HostConfig.Binds and HostConfig.Mounts.
+	engine := newFakeEngine(t, okJSON(`{"Id":"ryuk"}`))
+	addr, stop := startRewriteProxy(t, engine.dialer())
+	defer stop()
+
+	resp := postCreate(t, addr, "/v1.55/containers/create",
+		`{"Image":"testcontainers/ryuk:0.11.0","HostConfig":{`+
+			`"Binds":[`+
+			`"//var/run/docker.sock:/var/run/docker.sock:rw",`+
+			`"//run/docker.sock:/run/docker.sock:ro",`+
+			`"//c/Users/me/app:/app"],`+
+			`"Mounts":[`+
+			`{"Type":"bind","Source":"//var/run/docker.sock","Target":"/var/run/docker.sock"},`+
+			`{"Type":"bind","Source":"//run/docker.sock","Target":"/run/docker.sock"},`+
+			`{"Type":"bind","Source":"//c/Users/me/app","Target":"/work"}]}}`)
+	if !strings.Contains(resp, "200 OK") {
+		t.Fatalf("unexpected response:\n%s", resp)
+	}
+
+	reqs := engine.requests()
+	if len(reqs) != 1 {
+		t.Fatalf("engine saw %d requests, want 1", len(reqs))
+	}
+	var got struct {
+		HostConfig struct {
+			Binds  []string
+			Mounts []struct{ Type, Source, Target string }
+		}
+	}
+	if err := json.Unmarshal([]byte(reqs[0].Body), &got); err != nil {
+		t.Fatalf("engine received invalid JSON %q: %v", reqs[0].Body, err)
+	}
+	wantBinds := []string{
+		"/var/run/docker.sock:/var/run/docker.sock:rw",
+		"/var/run/docker.sock:/run/docker.sock:ro",
+		"/mnt/c/Users/me/app:/app",
+	}
+	if strings.Join(got.HostConfig.Binds, "\n") != strings.Join(wantBinds, "\n") {
+		t.Errorf("binds:\n got %q\nwant %q", got.HostConfig.Binds, wantBinds)
+	}
+	wantSources := []string{
+		"/var/run/docker.sock",
+		"/var/run/docker.sock",
+		"/mnt/c/Users/me/app",
+	}
+	if len(got.HostConfig.Mounts) != len(wantSources) {
+		t.Fatalf("got %d mounts, want %d", len(got.HostConfig.Mounts), len(wantSources))
+	}
+	for i, want := range wantSources {
+		if got.HostConfig.Mounts[i].Source != want {
+			t.Errorf("mount %d source = %q, want %q", i, got.HostConfig.Mounts[i].Source, want)
+		}
 	}
 }
 

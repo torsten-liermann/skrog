@@ -492,10 +492,18 @@ func underAny(path string, roots []string) bool {
 // slashes first, and this must behave identically wherever the tests run
 // rather than following the host's rules.
 func normPath(p string) string {
-	s := strings.ToLower(strings.ReplaceAll(strings.TrimSpace(p), `\`, "/"))
-	if s == "" {
+	trimmed := strings.TrimSpace(p)
+	if trimmed == "" {
 		return ""
 	}
+	// MSYS / Git Bash drive spelling ("//c/Users/me") translates to /mnt/c/...
+	// in the bridge, so judge it as the Windows drive path it names rather than
+	// as a POSIX "/c/..." path. Only forward slashes qualify; \\c\... stays UNC.
+	if len(trimmed) >= 3 && trimmed[0] == '/' && trimmed[1] == '/' &&
+		isDriveLetter(trimmed[2]) && (len(trimmed) == 3 || trimmed[3] == '/') {
+		trimmed = string(trimmed[2]) + ":" + trimmed[3:]
+	}
+	s := strings.ToLower(strings.ReplaceAll(trimmed, `\`, "/"))
 	// Keep a drive letter attached to its root: path.Clean("c:/a/../..") would
 	// otherwise walk above "c:" and produce "..", which no root can match —
 	// failing closed, but confusingly.
