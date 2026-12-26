@@ -5,6 +5,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"os/signal"
@@ -85,7 +86,7 @@ flags:
 			StateDir: *stateDir,
 			DataDir:  *dataDir,
 			Headless: *headless,
-		}, *engineVersion, *noAutostart, log)
+		}, *engineVersion, *noAutostart, *asJSON, log)
 	}
 
 	opts := provision.Options{
@@ -140,48 +141,98 @@ flags:
 		return exitError
 	}
 
-	if *asJSON {
-		return emitJSON(manifest)
-	}
+	return completeInstall(ctx, os.Stdout, p, opts, manifest, *noAutostart, *asJSON, installHost{}, log)
+}
 
-	// The context points at whichever pipe the bridge will serve, decided the
-	// same way `skrog proxy` decides it so the two cannot disagree.
-	pipe, pipeReason := pipeproxy.SelectPipeName("")
-	dockerHost := pipeproxy.DockerHostFor(pipe)
+// installHost holds the host integrations touched after provisioning. Zero
+// fields use the real Windows implementations; tests inject fakes so wiring
+// can be exercised without touching the registry, Event Log, pipes or docker.
+type installHost struct {
+	selectPipe          func() (name, reason string)
+	enableAutostart     func() error
+	disableAutostart    func() error
+	registerEventSource func() error
+	dockerCtx           *dockerctx.Manager
+}
 
-	// Autostart is registered by default: "install once, docker ps works
-	// forever" is the headline promise, and a supervisor that only runs when
-	// launched by hand does not deliver it. Refusal is honest, not fatal —
-	// missing skrogw.exe (a bare go-build binary rather than a release zip)
-	// downgrades to a warning with the manual alternative named.
-	if !*noAutostart {
-		if exe, err := os.Executable(); err == nil {
-			if err := autostart.Enable(exe); err != nil {
-				log.Warn("autostart not registered", "reason", err,
-					"fix", "run `skrog start` after each logon, or `skrog autostart enable` from a release install")
-			} else {
-				log.Info("supervisor will start at logon", "disable", "skrog autostart disable")
-			}
+func (h installHost) pipe(stateDir string) (string, string) {
+	// When this install's supervisor is already running, use the endpoint it
+	// bound rather than probing pipes: SelectPipeName would see our own
+	// supervisor holding the default pipe and fall back to skrog_engine.
+	// Gated on the lock because endpoint.json outlives a supervisor killed hard.
+	if stateDir != "" && supervise.Held(stateDir) {
+		if e, ok := supervise.ReadEndpoint(stateDir); ok {
+			return e.Pipe, e.Reason
 		}
 	}
-	// The choice is recorded either way (#515), including when registration
-	// just failed: "you asked for autostart and do not have it" is what doctor
-	// should then say. --no-autostart records off WITHOUT removing an existing
-	// entry, because the Run entry is per user while this install's state is
-	// per state dir -- a second install beside a real one (the e2e suite runs
-	// exactly that) must not unregister the first.
-	if err := recordAutostart(optsWithResolvedStateDir(opts).StateDir, !*noAutostart); err != nil {
-		log.Warn("autostart choice not recorded", "error", err)
+	if h.selectPipe != nil {
+		return h.selectPipe()
 	}
+	return pipeproxy.SelectPipeName("")
+}
 
-	// Registering the Event Log source needs elevation; cosmetic when absent
-	// (entries render with a boilerplate prefix), so best-effort by design.
-	if err := logging.RegisterEventSource(); err != nil {
-		log.Debug("event log source not registered (needs elevation; cosmetic)", "error", err)
+func (h installHost) enableLogon() error {
+	if h.enableAutostart != nil {
+		return h.enableAutostart()
 	}
+	exe, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	return autostart.Enable(exe)
+}
 
-	contextReady := false
-	mgr := &dockerctx.Manager{}
+func (h installHost) disableLogon() error {
+	if h.disableAutostart != nil {
+		return h.disableAutostart()
+	}
+	return autostart.Disable()
+}
+
+func (h installHost) eventSource() error {
+	if h.registerEventSource != nil {
+		return h.registerEventSource()
+	}
+	return logging.RegisterEventSource()
+}
+
+func (h installHost) contextManager() *dockerctx.Manager {
+	if h.dockerCtx != nil {
+		return h.dockerCtx
+	}
+	return &dockerctx.Manager{}
+}
+
+// installOutcome carries what post-install wiring established so the JSON
+// emitter and human printer render the same run without duplicating steps.
+type installOutcome struct {
+	manifest            *provision.Manifest
+	pipe                string
+	pipeReason          string
+	dockerHost          string
+	contextReady        bool
+	autostartRegistered bool
+}
+
+func (o installOutcome) asJSON() installJSON {
+	var m provision.Manifest
+	if o.manifest != nil {
+		m = *o.manifest
+	}
+	return installJSON{
+		Manifest:      m,
+		Pipe:          o.pipe,
+		DockerHost:    o.dockerHost,
+		DockerContext: o.contextReady,
+		Autostart:     o.autostartRegistered,
+	}
+}
+
+// wireDockerContext ensures the shared `skrog` docker context points at
+// dockerHost, records the endpoint (and any prior owner) on manifest, and
+// saves the updated manifest. Failures downgrade to warnings through log: a
+// missing docker CLI is not a reason to fail a working install.
+func wireDockerContext(ctx context.Context, p *provision.Provisioner, opts provision.Options, manifest *provision.Manifest, dockerHost string, mgr *dockerctx.Manager, log *slog.Logger) bool {
 	// What the context pointed at before, so repointing an existing one is
 	// visible rather than silent: the `skrog` context is a single global
 	// object, and on a machine with a second install this is another
@@ -195,10 +246,17 @@ flags:
 		} else {
 			log.Warn("could not wire the docker context", "error", err)
 		}
-	} else {
-		contextReady = true
+		return false
+	}
+	if manifest != nil {
+		ownHost := manifest.DockerContextHost
+		servedHost := ""
+		if served := supervise.ReadServedPipe(optsWithResolvedStateDir(opts).StateDir); served != "" {
+			servedHost = pipeproxy.DockerHostFor(served)
+		}
 		manifest.DockerContextHost = dockerHost
-		if previousHost != "" && previousHost != dockerHost {
+		if previousHost != "" && previousHost != dockerHost &&
+			previousHost != ownHost && previousHost != servedHost {
 			// Another install had it. Say so, and remember where to put it
 			// back — uninstalling this one must not leave that install with
 			// no context (#217).
@@ -211,8 +269,77 @@ flags:
 			log.Warn("could not record the docker context endpoint", "error", err)
 		}
 	}
+	return true
+}
 
-	fmt.Printf(`
+// finishInstall runs the host wiring that completes an install: pipe
+// selection, logon autostart registration and intent recording, Event Log
+// source registration, and `skrog` docker context wiring.
+func finishInstall(ctx context.Context, p *provision.Provisioner, opts provision.Options, manifest *provision.Manifest, noAutostart bool, host installHost, log *slog.Logger) installOutcome {
+	// The context points at whichever pipe the bridge will serve, decided the
+	// same way `skrog proxy` decides it so the two cannot disagree.
+	stateDir := optsWithResolvedStateDir(opts).StateDir
+	pipe, pipeReason := host.pipe(stateDir)
+	dockerHost := pipeproxy.DockerHostFor(pipe)
+
+	// Autostart is registered by default: "install once, docker ps works
+	// forever" is the headline promise, and a supervisor that only runs when
+	// launched by hand does not deliver it. Refusal is honest, not fatal —
+	// missing skrogw.exe (a bare go-build binary rather than a release zip)
+	// downgrades to a warning with the manual alternative named.
+	autostartRegistered := false
+	if !noAutostart {
+		if err := host.enableLogon(); err != nil {
+			log.Warn("autostart not registered", "reason", err,
+				"fix", "run `skrog start` after each logon, or `skrog autostart enable` from a release install")
+		} else {
+			autostartRegistered = true
+			log.Info("supervisor will start at logon", "disable", "skrog autostart disable")
+		}
+	}
+	// The choice is recorded either way (#515), including when registration
+	// just failed: "you asked for autostart and do not have it" is what doctor
+	// should then say. --no-autostart records off WITHOUT removing an existing
+	// entry, because the Run entry is per user while this install's state is
+	// per state dir -- a second install beside a real one (the e2e suite runs
+	// exactly that) must not unregister the first.
+	if err := recordAutostart(optsWithResolvedStateDir(opts).StateDir, !noAutostart); err != nil {
+		log.Warn("autostart choice not recorded", "error", err)
+	}
+
+	// Registering the Event Log source needs elevation; cosmetic when absent
+	// (entries render with a boilerplate prefix), so best-effort by design.
+	if err := host.eventSource(); err != nil {
+		log.Debug("event log source not registered (needs elevation; cosmetic)", "error", err)
+	}
+
+	contextReady := wireDockerContext(ctx, p, opts, manifest, dockerHost, host.contextManager(), log)
+
+	return installOutcome{
+		manifest:            manifest,
+		pipe:                pipe,
+		pipeReason:          pipeReason,
+		dockerHost:          dockerHost,
+		contextReady:        contextReady,
+		autostartRegistered: autostartRegistered,
+	}
+}
+
+// completeInstall performs the post-install host wiring and writes either the
+// JSON document or the human summary to stdout. Both output modes run the same
+// steps and differ only in what they print.
+func completeInstall(ctx context.Context, stdout io.Writer, p *provision.Provisioner, opts provision.Options, manifest *provision.Manifest, noAutostart, asJSON bool, host installHost, log *slog.Logger) int {
+	outcome := finishInstall(ctx, p, opts, manifest, noAutostart, host, log)
+	if asJSON {
+		return emitJSONTo(stdout, outcome.asJSON())
+	}
+	printInstallSummary(ctx, stdout, p, opts, outcome, noAutostart)
+	printCLIHintIfMissing(stdout)
+	return exitOK
+}
+
+func printInstallSummary(ctx context.Context, w io.Writer, p *provision.Provisioner, opts provision.Options, out installOutcome, noAutostart bool) {
+	fmt.Fprintf(w, `
 Engine installed and running.
 
   distro   %s
@@ -220,14 +347,14 @@ Engine installed and running.
   data     %s
   pipe     %s  (%s)
 
-`, manifest.Distro, manifest.EngineVersion, manifest.DataDir, pipe, pipeReason)
+`, out.manifest.Distro, out.manifest.EngineVersion, out.manifest.DataDir, out.pipe, out.pipeReason)
 
-	fmt.Printf(`Start the always-on bridge:
+	fmt.Fprintf(w, `Start the always-on bridge:
 
   skrog start
 
 `)
-	if contextReady {
+	if out.contextReady {
 		// Which command to show depends on which pipe we took, and the old
 		// message ignored that: it said "use docker normally" and then handed
 		// the user `--context skrog`, a flag most of them never need (#272).
@@ -238,8 +365,8 @@ Engine installed and running.
 		// flag as the happy path made the product look like it needs ceremony
 		// it does not, on exactly the machine it is built for — one without
 		// Docker Desktop.
-		if pipe == pipeproxy.DefaultPipeName {
-			fmt.Printf(`Then use docker normally:
+		if out.pipe == pipeproxy.DefaultPipeName {
+			fmt.Fprintf(w, `Then use docker normally:
 
   docker run --rm hello-world
 
@@ -250,7 +377,7 @@ Skrog is serving the pipe docker already talks to, so no flag is needed. The
 
 `, dockerctx.Name, dockerctx.Name)
 		} else {
-			fmt.Printf(`Docker Desktop is serving the default pipe, so Skrog took its own. Reach it
+			fmt.Fprintf(w, `Docker Desktop is serving the default pipe, so Skrog took its own. Reach it
 with the %q context:
 
   docker --context %s run --rm hello-world
@@ -262,24 +389,22 @@ Or make it the default for every shell:
 `, dockerctx.Name, dockerctx.Name, dockerctx.Name)
 		}
 	} else {
-		fmt.Printf(`Then point a docker client at it:
+		fmt.Fprintf(w, `Then point a docker client at it:
 
   $env:DOCKER_HOST = "%s"
   docker run --rm hello-world
 
-`, dockerHost)
+`, out.dockerHost)
 	}
-	if !*noAutostart {
-		fmt.Println("From your next logon the supervisor starts automatically;")
-		fmt.Println("`skrog autostart disable` turns that off.")
+	if !noAutostart {
+		fmt.Fprintln(w, "From your next logon the supervisor starts automatically;")
+		fmt.Fprintln(w, "`skrog autostart disable` turns that off.")
 	}
-	fmt.Println()
+	fmt.Fprintln(w)
 	// The live mount, read the way doctor reads it: the engine is running
 	// here, and ~/.wslconfig is the guess that is wrong in the cases that
 	// matter (see provision.MountTransport).
-	fmt.Print(virtiofsHint(p.MountTransport(ctx, opts), manifest.WSLVersion))
-	printCLIHintIfMissing()
-	return exitOK
+	fmt.Fprint(w, virtiofsHint(p.MountTransport(ctx, opts), out.manifest.WSLVersion))
 }
 
 // boolCount returns how many of its arguments are true.
