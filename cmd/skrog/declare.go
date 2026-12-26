@@ -17,6 +17,7 @@ import (
 	"github.com/wslkit/skrog/internal/release"
 	"github.com/wslkit/skrog/internal/skrogfile"
 	tgt "github.com/wslkit/skrog/internal/target"
+	"github.com/wslkit/skrog/internal/winproxy"
 	"github.com/wslkit/skrog/internal/wsl"
 )
 
@@ -40,6 +41,7 @@ func runInstallFromConfig(configPath string, opts provision.Options, engineVersi
 		engineVersion = f.EngineVersion
 	}
 	opts = optsWithResolvedStateDir(opts)
+	winproxy.SetStateDir(opts.StateDir)
 
 	ctx, stop := interruptible()
 	defer stop()

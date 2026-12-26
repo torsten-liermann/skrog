@@ -10,6 +10,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/wslkit/skrog/internal/winproxy"
 )
 
 // Fetcher retrieves the rootfs. The seam exists so tests can serve a tarball
@@ -40,7 +42,7 @@ func (f HTTPFetcher) Fetch(ctx context.Context, url string) (io.ReadCloser, erro
 
 	client := f.Client
 	if client == nil {
-		client = http.DefaultClient
+		client = winproxy.HTTPClient()
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {

@@ -10,6 +10,7 @@ import (
 	"github.com/wslkit/skrog/internal/lockfile"
 	"github.com/wslkit/skrog/internal/provision"
 	"github.com/wslkit/skrog/internal/release"
+	"github.com/wslkit/skrog/internal/winproxy"
 )
 
 func runBundle(args []string) int {
@@ -58,6 +59,7 @@ flags:
 
 	log := cliLogger(false)
 	opts := optsWithResolvedStateDir(provision.Options{StateDir: *stateDir})
+	winproxy.SetStateDir(opts.StateDir)
 	p := &provision.Provisioner{Logger: log}
 
 	ctx, stop := interruptible()

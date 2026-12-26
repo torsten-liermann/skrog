@@ -44,10 +44,13 @@ type Resolved struct {
 	Dropped []string
 }
 
+// readSettings is the hook tests replace to supply synthetic Windows settings.
+var readSettings = current
+
 // Resolve reads the current user's settings and resolves them for target.
 // Off Windows, or with nothing configured, it returns a direct connection.
 func Resolve(ctx context.Context, target string) (Resolved, error) {
-	s, err := current()
+	s, err := readSettings()
 	if err != nil {
 		return Resolved{}, err
 	}
@@ -57,9 +60,24 @@ func Resolve(ctx context.Context, target string) (Resolved, error) {
 // resolve is Resolve with the settings and the PAC lookup passed in.
 func resolve(ctx context.Context, s Settings, target string,
 	lookup func(ctx context.Context, s Settings, target string) (proxy, bypass string, err error)) (Resolved, error) {
+	return resolveForScheme(ctx, s, target, "", lookup)
+}
+
+// resolveForURL resolves Windows' proxy settings for a host-side download URL,
+// preferring the static proxy entry that matches target's scheme.
+func resolveForURL(ctx context.Context, target string) (Resolved, error) {
+	s, err := readSettings()
+	if err != nil {
+		return Resolved{}, err
+	}
+	return resolveForScheme(ctx, s, target, urlScheme(target), forURL)
+}
+
+func resolveForScheme(ctx context.Context, s Settings, target, scheme string,
+	lookup func(ctx context.Context, s Settings, target string) (proxy, bypass string, err error)) (Resolved, error) {
 
 	manual := func(source string) Resolved {
-		r := Resolved{Proxy: ProxyURL(s.Proxy), Source: source}
+		r := Resolved{Proxy: proxyURLForScheme(s.Proxy, scheme), Source: source}
 		r.NoProxy, r.Dropped = NoProxy(s.Bypass)
 		if r.Proxy == "" {
 			r.Source = "none"
@@ -79,7 +97,7 @@ func resolve(ctx context.Context, s Settings, target string,
 			// The script answered DIRECT for the registry.
 			return Resolved{Source: how + " (DIRECT)"}, nil
 		case err == nil:
-			r := Resolved{Proxy: ProxyURL(proxy), Source: how}
+			r := Resolved{Proxy: proxyURLForScheme(proxy, scheme), Source: how}
 			if bypass == "" {
 				bypass = s.Bypass
 			}
@@ -107,6 +125,10 @@ func resolve(ctx context.Context, s Settings, target string,
 // answer can list several ("a:8080; b:8080"). The HTTPS entry wins, then
 // HTTP, then an unlabeled one; the first of a list is taken.
 func ProxyURL(raw string) string {
+	return proxyURLForScheme(raw, "")
+}
+
+func proxyURLForScheme(raw, scheme string) string {
 	var plain, httpP, httpsP string
 	for _, part := range strings.FieldsFunc(raw, func(r rune) bool { return r == ';' || r == ' ' || r == '\t' }) {
 		k, v, labeled := strings.Cut(part, "=")
@@ -121,7 +143,17 @@ func ProxyURL(raw string) string {
 			httpP = v
 		}
 	}
-	p := httpsP
+	var p string
+	switch strings.ToLower(scheme) {
+	case "http":
+		p = httpP
+	case "https":
+		p = httpsP
+	}
+	// Fall back to the default preference: HTTPS, then HTTP, then unlabeled.
+	if p == "" {
+		p = httpsP
+	}
 	if p == "" {
 		p = httpP
 	}
@@ -138,6 +170,14 @@ func ProxyURL(raw string) string {
 		return p
 	}
 	return "http://" + p
+}
+
+func urlScheme(target string) string {
+	scheme, _, ok := strings.Cut(target, "://")
+	if !ok {
+		return ""
+	}
+	return strings.ToLower(scheme)
 }
 
 // NoProxy turns Windows' bypass list into NO_PROXY form: entries separated by

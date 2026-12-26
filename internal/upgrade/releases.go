@@ -7,6 +7,8 @@ import (
 	"net/http"
 	"strings"
 	"time"
+
+	"github.com/wslkit/skrog/internal/winproxy"
 )
 
 // DefaultReleasesURL is the one endpoint this package ever contacts.
@@ -30,7 +32,9 @@ func (g *GitHubReleases) client() *http.Client {
 	if g.Client != nil {
 		return g.Client
 	}
-	return &http.Client{Timeout: 10 * time.Second}
+	c := *winproxy.HTTPClient()
+	c.Timeout = 10 * time.Second
+	return &c
 }
 
 func (g *GitHubReleases) url() string {

@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 )
 
@@ -190,5 +191,53 @@ func TestStageRejectsChecksumMismatch(t *testing.T) {
 	// And nothing must be placed.
 	if _, statErr := os.Stat(filepath.Join(root, "plugins", "docker-compose.exe")); statErr == nil {
 		t.Error("a mismatched download must not be placed")
+	}
+}
+
+func TestStageUsesSharedProxyClient(t *testing.T) {
+	for _, k := range []string{"HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy", "NO_PROXY", "no_proxy"} {
+		t.Setenv(k, "")
+	}
+	t.Setenv("ProgramData", t.TempDir())
+
+	body := []byte("proxied-compose")
+	var proxied atomic.Bool
+	proxySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		proxied.Store(true)
+		w.Write(body)
+	}))
+	defer proxySrv.Close()
+
+	local := t.TempDir()
+	t.Setenv("LOCALAPPDATA", local)
+	stateDir := filepath.Join(local, "Skrog")
+	if err := os.MkdirAll(stateDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(stateDir, "config.json"),
+		[]byte(`{"network.proxy": "`+proxySrv.URL+`"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	m := &Manifest{SchemaVersion: 1, Components: []Component{{
+		Name: "compose", Version: "2.0", Role: RolePlugin, Target: "docker-compose.exe",
+		Arch: map[string]Asset{"amd64": {URL: "http://downloads.example.test/compose.exe", SHA256: sha(body)}},
+	}}}
+
+	root := t.TempDir()
+	pluginDir := filepath.Join(root, "plugins")
+	if _, err := Stage(context.Background(), m, Options{
+		BinDir:    filepath.Join(root, "bin"),
+		PluginDir: pluginDir,
+		CacheDir:  filepath.Join(root, "cache"),
+		Arch:      "amd64",
+	}); err != nil {
+		t.Fatalf("Stage via proxy: %v", err)
+	}
+	if !proxied.Load() {
+		t.Error("Stage did not route through the shared proxy client")
+	}
+	if got, _ := os.ReadFile(filepath.Join(pluginDir, "docker-compose.exe")); !bytes.Equal(got, body) {
+		t.Errorf("placed binary = %q, want %q", got, body)
 	}
 }

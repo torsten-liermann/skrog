@@ -12,6 +12,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/wslkit/skrog/internal/winproxy"
 )
 
 // DefaultAssetBase is where release assets live. A var so a test can point it
@@ -28,7 +30,7 @@ var DefaultAssetBase = "https://github.com/wslkit/skrog/releases/download"
 type Fetcher struct {
 	// Base defaults to DefaultAssetBase.
 	Base string
-	// Client defaults to http.DefaultClient.
+	// Client defaults to winproxy.HTTPClient().
 	Client *http.Client
 }
 
@@ -36,7 +38,7 @@ func (f *Fetcher) client() *http.Client {
 	if f.Client != nil {
 		return f.Client
 	}
-	return http.DefaultClient
+	return winproxy.HTTPClient()
 }
 
 func (f *Fetcher) base() string {

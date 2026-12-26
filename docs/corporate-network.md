@@ -59,11 +59,33 @@ engine has none or a different one.
 
 ### Proxies that need a login
 
-Skrog doesn't authenticate to a proxy itself. For an NTLM or Kerberos proxy, run
-a local proxy that does, such as [px](https://github.com/genotrance/px), and
-point the engine at it. px listens on Windows' loopback, so either use mirrored
-networking, or start px listening on all interfaces and set `network.proxy` to
-the Windows host's address as WSL sees it.
+NTLM and Kerberos proxy authentication are not supported, either for the engine
+or for Skrog's own downloads (only Basic credentials embedded in a proxy URL are
+sent; credentials are redacted from logs and errors). For an NTLM or Kerberos
+proxy, run a local proxy that handles the login, such as
+[px](https://github.com/genotrance/px), and point Skrog at it. px listens on
+Windows' loopback: Skrog's own downloads run on Windows and reach it directly,
+while the engine inside WSL needs either mirrored networking or px listening on
+all interfaces with `network.proxy` set to the Windows host's address as WSL
+sees it.
+
+## Skrog's own downloads
+
+Downloads run by Skrog on Windows — `skrog install`, `skrog cli install`,
+`skrog engine upgrade`, `skrog upgrade`, `skrog bundle` and
+`skrog target create` — pick a proxy per request URL in this order:
+
+1. **Environment variables** (`HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY` and their
+   lowercase forms), whenever a proxy variable applies to the request's scheme.
+2. **An explicit `network.proxy` URL** together with `network.no-proxy`.
+3. **The Windows proxy settings** (manual proxy, PAC setup script, or
+   auto-detection), resolved for the actual target URL so per-host PAC rules
+   apply, whenever `network.proxy` is unset or `system`.
+
+This means a fresh `skrog install` on a corporate PC uses Windows' proxy without
+setting environment variables first. PAC lookups are cached per host for the
+lifetime of the command. If the Windows proxy cannot be resolved, Skrog logs a
+warning and tries a direct connection rather than failing the download.
 
 ## What each does
 
@@ -73,8 +95,9 @@ the Windows host's address as WSL sees it.
   This is what lets the engine pull through a proxy that re-signs TLS with a
   corporate root. Nothing silent: it is off by default, opt-in, and logged.
 - **`network.proxy`** / **`network.no-proxy`** — set `HTTP_PROXY` / `HTTPS_PROXY`
-  / `NO_PROXY` for dockerd, so its registry pulls go through your proxy.
-  `localhost` and `127.0.0.1` are always bypassed.
+  / `NO_PROXY` for dockerd, so its registry pulls go through your proxy, and
+  also configure Skrog's own host-side downloads when no matching proxy
+  environment variable is set. `localhost` and `127.0.0.1` are always bypassed.
 - **Registry mirrors / insecure registries** are the engine `daemon.json` keys
   from [`skrog config set engine.*`](../README.md): `engine.registry-mirrors`,
   `engine.insecure-registries`.

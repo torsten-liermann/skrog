@@ -17,6 +17,7 @@ import (
 	"github.com/wslkit/skrog/internal/remote"
 	"github.com/wslkit/skrog/internal/skrogfile"
 	tgt "github.com/wslkit/skrog/internal/target"
+	"github.com/wslkit/skrog/internal/winproxy"
 	"github.com/wslkit/skrog/internal/wsl"
 )
 
@@ -161,6 +162,7 @@ func targetCreate(ctx context.Context, base, name string, f createFlags) int {
 		return code
 	}
 
+	winproxy.SetStateDir(base)
 	p := &provision.Provisioner{Logger: log}
 	log.Info("creating engine", "name", name, "distro", l.Distro, "state", l.StateDir)
 	manifest, err := p.Install(ctx, opts)

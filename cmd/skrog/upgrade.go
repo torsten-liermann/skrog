@@ -20,6 +20,7 @@ import (
 	"github.com/wslkit/skrog/internal/supervise"
 	tgt "github.com/wslkit/skrog/internal/target"
 	"github.com/wslkit/skrog/internal/upgrade"
+	"github.com/wslkit/skrog/internal/winproxy"
 )
 
 // runUpgrade is `skrog upgrade`: one answer to "am I current?" across the
@@ -97,6 +98,7 @@ flags:
 	reportOnly := *check || *dryRun || *asJSON
 
 	opts := optsWithResolvedStateDir(provision.Options{StateDir: *stateDir})
+	winproxy.SetStateDir(opts.StateDir)
 
 	c := &upgrade.Checker{
 		App:             buildVersion,

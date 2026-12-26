@@ -14,6 +14,7 @@ import (
 	"github.com/wslkit/skrog/internal/provision"
 	"github.com/wslkit/skrog/internal/release"
 	"github.com/wslkit/skrog/internal/supervise"
+	"github.com/wslkit/skrog/internal/winproxy"
 	"github.com/wslkit/skrog/internal/wsl"
 )
 
@@ -241,6 +242,7 @@ flags:
 	defer stop()
 
 	opts := optsWithResolvedStateDir(provision.Options{StateDir: scopedStateDir(*stateDir)})
+	winproxy.SetStateDir(opts.StateDir)
 	p := &provision.Provisioner{Logger: cliLogger(false)}
 	distro, ok := requireDistroInstall(p, opts)
 	if !ok {

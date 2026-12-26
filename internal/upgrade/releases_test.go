@@ -4,8 +4,14 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
+
+	"github.com/wslkit/skrog/internal/winproxy"
 )
 
 // releasesJSON is the shape the GitHub API returns, with the tag families this
@@ -130,5 +136,50 @@ func TestAppVersionAcceptsOnlyAppTags(t *testing.T) {
 		if !ok || got != want {
 			t.Errorf("appVersion(%q) = %q, %v; want %q, true", tag, got, ok, want)
 		}
+	}
+}
+
+func TestGitHubReleasesUsesSharedProxyClient(t *testing.T) {
+	for _, k := range []string{"HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy", "NO_PROXY", "no_proxy"} {
+		t.Setenv(k, "")
+	}
+	t.Setenv("ProgramData", t.TempDir())
+
+	var proxied atomic.Bool
+	proxySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		proxied.Store(true)
+		w.Write([]byte(releasesJSON))
+	}))
+	defer proxySrv.Close()
+
+	local := t.TempDir()
+	t.Setenv("LOCALAPPDATA", local)
+	stateDir := filepath.Join(local, "Skrog")
+	if err := os.MkdirAll(stateDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(stateDir, "config.json"),
+		[]byte(`{"network.proxy": "`+proxySrv.URL+`"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	g := &GitHubReleases{URL: "http://api.example.test/releases"}
+	c := g.client()
+	if c.Transport != winproxy.HTTPClient().Transport {
+		t.Error("GitHubReleases default client does not share winproxy.HTTPClient().Transport")
+	}
+	if c.Timeout != 10*time.Second {
+		t.Errorf("GitHubReleases default timeout = %v, want 10s", c.Timeout)
+	}
+
+	got, err := g.LatestApp(context.Background())
+	if err != nil {
+		t.Fatalf("LatestApp via proxy: %v", err)
+	}
+	if !proxied.Load() {
+		t.Error("GitHubReleases did not route through the shared proxy client")
+	}
+	if got != "0.3.0" {
+		t.Errorf("LatestApp = %q, want 0.3.0", got)
 	}
 }

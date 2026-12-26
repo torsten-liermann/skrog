@@ -11,6 +11,7 @@ import (
 	"github.com/wslkit/skrog/internal/dockercli"
 	"github.com/wslkit/skrog/internal/provision"
 	"github.com/wslkit/skrog/internal/version"
+	"github.com/wslkit/skrog/internal/winproxy"
 )
 
 // runCLI is `skrog cli`: install the bundled docker CLI + compose + buildx +
@@ -79,6 +80,7 @@ flags:
 	}
 
 	opts := optsWithResolvedStateDir(provision.Options{StateDir: *stateDir})
+	winproxy.SetStateDir(opts.StateDir)
 	binDir := cliBinDir(opts.StateDir)
 	pluginDir := cliPluginDir()
 	log := cliLogger(false)
