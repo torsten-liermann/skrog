@@ -51,6 +51,10 @@ func withStartSettings(opts provision.Options, c config.Config, hostCAs func() [
 	return opts
 }
 
+// readHostRootCAs reads the host's trusted root CA store; tests replace it so
+// startOptions can be exercised without invoking PowerShell.
+var readHostRootCAs = hostca.HostRootCAs
+
 // startOptions is withStartSettings for a one-shot command: it loads the
 // config itself and reads the host CA store directly.
 //
@@ -64,7 +68,7 @@ func startOptions(ctx context.Context, opts provision.Options) provision.Options
 		return opts
 	}
 	return withStartSettings(opts, c, func() []byte {
-		pem, err := hostca.HostRootCAs(ctx)
+		pem, err := readHostRootCAs(ctx)
 		if err != nil {
 			fmt.Fprintf(os.Stderr,
 				"skrog: host CA import is on but the store could not be read: %v\n", err)

@@ -136,6 +136,21 @@ func engineOptions(base string, l tgt.Layout) provision.Options {
 	}
 }
 
+// prepareTargetCreateOptions builds the provision.Options for
+// `skrog target create`: resolves the engine's layout and rootfs source and
+// folds in per-start engine settings from its state directory so the engine
+// Install starts has them on its first start.
+func prepareTargetCreateOptions(ctx context.Context, base string, l tgt.Layout, f createFlags, log *slog.Logger) (provision.Options, func(), int) {
+	opts := optsWithResolvedStateDir(engineOptions(base, l))
+	opts.Headless = f.headless
+
+	opts, cleanup, code := applyInstallSource(opts, f.src, log)
+	if code != exitOK {
+		return opts, cleanup, code
+	}
+	return startOptions(ctx, opts), cleanup, exitOK
+}
+
 func targetCreate(ctx context.Context, base, name string, f createFlags) int {
 	if err := tgt.ValidName(name); err != nil {
 		fmt.Fprintf(os.Stderr, "skrog: %v\n", err)
@@ -153,10 +168,7 @@ func targetCreate(ctx context.Context, base, name string, f createFlags) int {
 
 	l := tgt.For(base, name)
 	log := cliLogger(f.asJSON)
-	opts := engineOptions(base, l)
-	opts.Headless = f.headless
-
-	opts, cleanup, code := applyInstallSource(opts, f.src, log)
+	opts, cleanup, code := prepareTargetCreateOptions(ctx, base, l, f, log)
 	defer cleanup()
 	if code != exitOK {
 		// Offline extraction may have created l.StateDir before failing;

@@ -51,31 +51,10 @@ func runInstallFromConfig(configPath string, opts provision.Options, engineVersi
 	if err == nil {
 		log.Info("engine already installed; converging settings from config")
 	} else {
-		rel, err := release.Load()
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "skrog: %v\n", err)
-			return exitError
-		}
-		engine, err := rel.Engine(engineVersion)
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "skrog: %v\n", err)
-			return exitUsage
-		}
-		// Selects this host's architecture and says why when there is none
-		// (#388); HostRootfs covers both "never built for this" and "built
-		// but not released yet".
-		rootfs, err := engine.HostRootfs()
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "skrog: %v\n", err)
-			return exitError
-		}
-		opts.RootfsURL = rootfs.URL
-		opts.RootfsSHA256 = rootfs.SHA256
-		opts.EngineVersion = engine.Version
-		// The same opt-in as a plain install: a declared install is no
-		// reason to skip the signature check a fleet turned on.
-		if c, err := config.Load(opts.StateDir); err == nil && c.VerifySignature {
-			opts.VerifySignature = true
+		var code int
+		opts, code = prepareInstallFromConfigOptions(ctx, opts, engineVersion)
+		if code != exitOK {
+			return code
 		}
 		manifest, err = p.Install(ctx, opts)
 		if err != nil {
@@ -131,6 +110,42 @@ func finishInstallFromConfig(ctx context.Context, stdout io.Writer, configPath s
 
 	fmt.Fprintf(stdout, "Install converged from %s. Run `skrog start` to bring up the bridge.\n", configPath)
 	return exitOK
+}
+
+// prepareInstallFromConfigOptions fills the install-time options for a fresh
+// `skrog install --config` run: resolves the state directory, picks the
+// engine rootfs, applies the signature-verification setting and folds in
+// per-start engine settings so the engine Install starts has them immediately.
+func prepareInstallFromConfigOptions(ctx context.Context, opts provision.Options, engineVersion string) (provision.Options, int) {
+	opts = optsWithResolvedStateDir(opts)
+
+	rel, err := release.Load()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "skrog: %v\n", err)
+		return opts, exitError
+	}
+	engine, err := rel.Engine(engineVersion)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "skrog: %v\n", err)
+		return opts, exitUsage
+	}
+	// Selects this host's architecture and says why when there is none
+	// (#388); HostRootfs covers both "never built for this" and "built
+	// but not released yet".
+	rootfs, err := engine.HostRootfs()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "skrog: %v\n", err)
+		return opts, exitError
+	}
+	opts.RootfsURL = rootfs.URL
+	opts.RootfsSHA256 = rootfs.SHA256
+	opts.EngineVersion = engine.Version
+	// The same opt-in as a plain install: a declared install is no
+	// reason to skip the signature check a fleet turned on.
+	if c, err := config.Load(opts.StateDir); err == nil && c.VerifySignature {
+		opts.VerifySignature = true
+	}
+	return startOptions(ctx, opts), exitOK
 }
 
 // applySkrogFile converges the install to match a skrog.yaml: idle timeout,
