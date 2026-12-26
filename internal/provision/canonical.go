@@ -1,6 +1,10 @@
 package provision
 
-import "strings"
+import (
+	"strings"
+
+	"github.com/wslkit/skrog/internal/buildinfo"
+)
 
 // The project has moved twice: from a personal account to the hawserhq
 // organisation (#212), and then to wslkit when Hawser was renamed Skrog (#1).
@@ -15,10 +19,14 @@ import "strings"
 // The SHA-256 pin means a substituted rootfs fails verification rather than
 // being imported, so this is not an integrity hole. It is a provenance and
 // durability one, and the fix is to stop trusting the redirect.
-const (
-	// currentRootfsHome is where releases are published now.
-	currentRootfsHome = "https://github.com/wslkit/skrog/"
-)
+// currentRootfsHome is where those historical upstream releases moved.
+//
+// Always derived from buildinfo.DefaultRepo rather than buildinfo.Repo: a fork
+// does not mirror historical Hawser releases, and upstream rootfs URLs pinned
+// in manifests must continue to resolve on fork builds too.
+func currentRootfsHome() string {
+	return buildinfo.DefaultHomeURL()
+}
 
 // formerRootfsHomes are paths this project has published from before, oldest
 // first.
@@ -46,7 +54,7 @@ var formerRootfsHomes = []string{
 func CanonicalRootfsURL(u string) (string, bool) {
 	for _, old := range formerRootfsHomes {
 		if rest, ok := cutPrefixFold(u, old); ok {
-			return currentRootfsHome + rest, true
+			return currentRootfsHome() + rest, true
 		}
 	}
 	return u, false

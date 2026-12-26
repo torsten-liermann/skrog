@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/wslkit/skrog/internal/buildinfo"
 	"github.com/wslkit/skrog/internal/upgrade"
 )
 
@@ -150,5 +151,23 @@ func TestUpgradeApplyUnmanagedReplacesTheAppLast(t *testing.T) {
 	}
 	if strings.Contains(r.out, "managed by") {
 		t.Errorf("an unmanaged install is reported as managed:\n%s", r.out)
+	}
+}
+
+func TestUpgradeApplyOnForkDoesNotShowWingetHint(t *testing.T) {
+	orig := buildinfo.Repo
+	t.Cleanup(func() { buildinfo.Repo = orig })
+	buildinfo.Repo = "example/skrog-fork"
+
+	r := driveUpgrade(t, behindReport(true), wingetExe(t), true, false, false)
+
+	if r.code != exitOK {
+		t.Errorf("exit %d, want %d\n%s", r.code, exitOK, r.out)
+	}
+	if strings.Contains(r.out, "winget") {
+		t.Errorf("fork build showed a winget hint:\n%s", r.out)
+	}
+	if got, want := strings.Join(r.events, ", "), "confirm, apply engine, apply app 0.10.0"; got != want {
+		t.Errorf("events = %q, want %q", got, want)
 	}
 }

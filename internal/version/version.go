@@ -11,6 +11,9 @@ import (
 type Report struct {
 	// App is Skrog's own version, stamped at build time.
 	App string `json:"app"`
+	// SourceRepo is the GitHub repository this build came from, populated only
+	// when it differs from the default upstream repository.
+	SourceRepo string `json:"sourceRepo,omitempty"`
 	// Engine describes the installed engine, from the install manifest.
 	Engine EngineInfo `json:"engine"`
 	// WSL is the host's WSL release, empty when it cannot be determined.
@@ -108,7 +111,11 @@ func (r *Report) firstDocker() *Binary {
 func (r *Report) WriteText(w io.Writer) error {
 	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
 
-	fmt.Fprintf(tw, "skrog\t%s\n", r.App)
+	if r.SourceRepo != "" {
+		fmt.Fprintf(tw, "skrog\t%s\t(%s)\n", r.App, r.SourceRepo)
+	} else {
+		fmt.Fprintf(tw, "skrog\t%s\n", r.App)
+	}
 	if r.Engine.Installed {
 		fmt.Fprintf(tw, "engine\t%s\t(distro %s)\n", orUnknown(r.Engine.Version), r.Engine.Distro)
 		if r.Engine.Rootfs != "" {

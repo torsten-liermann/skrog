@@ -15,6 +15,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/wslkit/skrog/internal/buildinfo"
 	"github.com/wslkit/skrog/internal/engineconfig"
 	"github.com/wslkit/skrog/internal/gpu"
 	"github.com/wslkit/skrog/internal/gui"
@@ -1837,11 +1838,7 @@ func (p *Provisioner) SaveManifest(opts Options, m *Manifest) error {
 // The two "cannot check" cases get their own messages, because "no verifier
 // installed" and "this release was never signed" need different actions.
 func (p *Provisioner) verifyRootfsSignature(ctx context.Context, opts Options, tarball string) error {
-	v := &rootfsverify.Verifier{
-		Fetch:   p.fetcher(),
-		Repo:    signingRepo,
-		TempDir: opts.rootfsCacheDir(),
-	}
+	v := p.rootfsVerifier(opts)
 	res, err := v.Verify(ctx, opts.RootfsURL, tarball)
 	switch {
 	case errors.Is(err, rootfsverify.ErrNoVerifier):
@@ -1865,10 +1862,20 @@ func (p *Provisioner) verifyRootfsSignature(ctx context.Context, opts Options, t
 	return nil
 }
 
+func (p *Provisioner) rootfsVerifier(opts Options) *rootfsverify.Verifier {
+	return &rootfsverify.Verifier{
+		Fetch:   p.fetcher(),
+		Repo:    signingRepo(),
+		TempDir: opts.rootfsCacheDir(),
+	}
+}
+
 // signingRepo is the repository whose release workflow signs the rootfs. A
-// signature made by any other repository's workflow -- a fork's included -- is
-// rejected, so this is a trust anchor and not a convenience.
-const signingRepo = "wslkit/skrog"
+// signature made by any other repository's workflow is rejected, so this is a
+// trust anchor derived from the build's source repository.
+func signingRepo() string {
+	return buildinfo.Repo
+}
 
 // BackendName is the manifest's backend, resolving the empty value every
 // install written before #335 carries.

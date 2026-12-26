@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/wslkit/skrog/internal/buildinfo"
 	"github.com/wslkit/skrog/internal/winproxy"
 )
 
@@ -181,5 +182,47 @@ func TestGitHubReleasesUsesSharedProxyClient(t *testing.T) {
 	}
 	if got != "0.3.0" {
 		t.Errorf("LatestApp = %q, want 0.3.0", got)
+	}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestDefaultReleasesURLFollowsBuildRepo(t *testing.T) {
+	if got, want := DefaultReleasesURL(), "https://api.github.com/repos/wslkit/skrog/releases?per_page=30"; got != want {
+		t.Fatalf("default DefaultReleasesURL() = %q, want %q", got, want)
+	}
+
+	orig := buildinfo.Repo
+	t.Cleanup(func() { buildinfo.Repo = orig })
+	buildinfo.Repo = "example/skrog-fork"
+
+	const wantURL = "https://api.github.com/repos/example/skrog-fork/releases?per_page=30"
+	if got := DefaultReleasesURL(); got != wantURL {
+		t.Fatalf("fork DefaultReleasesURL() = %q, want %q", got, wantURL)
+	}
+
+	var requested string
+	g := &GitHubReleases{
+		Client: &http.Client{
+			Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				requested = r.URL.String()
+				rec := httptest.NewRecorder()
+				rec.WriteHeader(http.StatusOK)
+				rec.WriteString(`[{"tag_name":"v0.5.0","draft":false,"prerelease":false}]`)
+				return rec.Result(), nil
+			}),
+		},
+	}
+	got, err := g.LatestApp(context.Background())
+	if err != nil {
+		t.Fatalf("LatestApp: %v", err)
+	}
+	if requested != wantURL {
+		t.Errorf("requested %q, want %q", requested, wantURL)
+	}
+	if got != "0.5.0" {
+		t.Errorf("LatestApp = %q, want 0.5.0", got)
 	}
 }

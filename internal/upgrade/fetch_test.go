@@ -15,6 +15,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/wslkit/skrog/internal/buildinfo"
 	"github.com/wslkit/skrog/internal/upgrade"
 )
 
@@ -234,5 +235,61 @@ func TestFetcherUsesSharedProxyClient(t *testing.T) {
 	}
 	if b, err := os.ReadFile(filepath.Join(dir, "skrog.exe")); err != nil || string(b) != "proxied-skrog" {
 		t.Errorf("skrog.exe = %q (err %v), want proxied-skrog", b, err)
+	}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestDefaultAssetBaseFollowsBuildRepo(t *testing.T) {
+	if got, want := upgrade.DefaultAssetBase(), "https://github.com/wslkit/skrog/releases/download"; got != want {
+		t.Fatalf("default DefaultAssetBase() = %q, want %q", got, want)
+	}
+
+	orig := buildinfo.Repo
+	t.Cleanup(func() { buildinfo.Repo = orig })
+	buildinfo.Repo = "example/skrog-fork"
+
+	const wantBase = "https://github.com/example/skrog-fork/releases/download"
+	if got := upgrade.DefaultAssetBase(); got != wantBase {
+		t.Fatalf("fork DefaultAssetBase() = %q, want %q", got, wantBase)
+	}
+
+	z := releaseZip(t, map[string]string{"skrog.exe": "fork-skrog"})
+	asset := upgrade.AssetName("0.4.2", "amd64")
+	sum := sha256.Sum256(z)
+	sums := fmt.Sprintf("%s  %s\n", hex.EncodeToString(sum[:]), asset)
+
+	var seen []string
+	f := &upgrade.Fetcher{
+		Client: &http.Client{
+			Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				seen = append(seen, r.URL.String())
+				rec := httptest.NewRecorder()
+				switch r.URL.String() {
+				case wantBase + "/v0.4.2/SHA256SUMS":
+					rec.WriteHeader(http.StatusOK)
+					rec.WriteString(sums)
+				case wantBase + "/v0.4.2/" + asset:
+					rec.WriteHeader(http.StatusOK)
+					rec.Write(z)
+				default:
+					rec.WriteHeader(http.StatusNotFound)
+				}
+				return rec.Result(), nil
+			}),
+		},
+	}
+	dir := t.TempDir()
+	if err := f.Stage(context.Background(), "0.4.2", "amd64", dir); err != nil {
+		t.Fatalf("Stage: %v", err)
+	}
+	wantURLs := []string{
+		wantBase + "/v0.4.2/SHA256SUMS",
+		wantBase + "/v0.4.2/" + asset,
+	}
+	if len(seen) != len(wantURLs) || seen[0] != wantURLs[0] || seen[1] != wantURLs[1] {
+		t.Errorf("requested URLs = %v, want %v", seen, wantURLs)
 	}
 }

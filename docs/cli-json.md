@@ -79,7 +79,9 @@ Exit `0` always (an uninstalled machine is `installed: false`, not an error).
 ## `skrog version --json`
 
 `{ "app": "0.3.0", ... }` — the full component picture; see `skrog version`.
-Exits `3` when no engine is installed (still emits JSON).
+Exits `3` when no engine is installed (still emits JSON). `sourceRepo` is
+present only when the binary was built from a repository other than
+`wslkit/skrog`.
 
 `engine` carries both identifiers of the installed image, and they answer
 different questions:
@@ -125,8 +127,9 @@ reader switching on `version` or `rootfsSha256` has to keep working.
 ```
 
 An **object**, not an array: `worst` saves a consumer from folding the
-statuses itself, and `app` identifies the build that ran the checks. The
-results are under `results`. `status` is one of `ok` | `skip` | `warn` |
+statuses itself, and `app` identifies the build that ran the checks
+(`sourceRepo` is also included when built from a repository other than
+`wslkit/skrog`). The results are under `results`. `status` is one of `ok` | `skip` | `warn` |
 `fail`; `detail`, `remedy` and `fixed` are omitted when empty, and `fixed`
 records what `--fix` did on this run.
 
