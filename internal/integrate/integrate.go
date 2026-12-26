@@ -16,6 +16,7 @@ package integrate
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -45,6 +46,15 @@ func (m *Manager) log() *slog.Logger {
 		return m.Logger
 	}
 	return slog.Default()
+}
+
+// requireStateDir refuses an empty StateDir so a caller that forgot to resolve
+// the default directory cannot silently read or write the working directory.
+func (m *Manager) requireStateDir() error {
+	if m.StateDir == "" {
+		return errors.New("integrate: state directory is required")
+	}
+	return nil
 }
 
 func (m *Manager) recordPath() string {
@@ -184,6 +194,9 @@ func ShQuote(s string) string {
 }
 
 func (m *Manager) check(ctx context.Context, target, engineDistro string) error {
+	if err := m.requireStateDir(); err != nil {
+		return err
+	}
 	if target == engineDistro {
 		return fmt.Errorf("%q is the engine distro itself; it talks to its own socket already", target)
 	}
@@ -220,6 +233,9 @@ const removeScript = stopRelayScript + `; rm -f ` + ProfilePath
 // Remove unwires a distro. A distro that is already clean — or no longer
 // exists — counts as success: the user asked for a state, not an action.
 func (m *Manager) Remove(ctx context.Context, target string) error {
+	if err := m.requireStateDir(); err != nil {
+		return err
+	}
 	if err := m.distroExists(ctx, target); err == nil {
 		if _, err := m.WSL.Exec(ctx, target, "root", "sh", "-c", removeScript, "sh", MountRoot(target)); err != nil {
 			return fmt.Errorf("removing %s from %s: %w", ProfilePath, target, err)
@@ -305,6 +321,9 @@ func (m *Manager) distroExists(ctx context.Context, target string) error {
 }
 
 func (m *Manager) loadList(path string) (map[string]bool, error) {
+	if err := m.requireStateDir(); err != nil {
+		return nil, err
+	}
 	set := map[string]bool{}
 	b, err := os.ReadFile(path)
 	if os.IsNotExist(err) {

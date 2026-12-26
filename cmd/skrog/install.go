@@ -464,7 +464,7 @@ flags:
 	// Bounded, and a timeout here is a warning: these are the user's own
 	// distros, and a wedged one must not keep Skrog's engine installed.
 	if uninstallStep(ctx, uninstallStepTimeout, func(ctx context.Context) {
-		(&integrate.Manager{WSL: &wsl.Local{}, StateDir: opts.StateDir, Logger: log}).RemoveAll(ctx)
+		unwireIntegrations(ctx, opts, &wsl.Local{}, log)
 	}) {
 		log.Warn("unwiring wsl-integrate distros did not finish in time; profile scripts may remain",
 			"timeout", uninstallStepTimeout)
@@ -541,6 +541,16 @@ flags:
 		return exitError
 	}
 	return exitOK
+}
+
+// unwireIntegrations reverses every `skrog wsl-integrate` entry recorded for
+// opts, resolving the default state directory when --state-dir was not given.
+func unwireIntegrations(ctx context.Context, opts provision.Options, w wsl.WSL, log *slog.Logger) {
+	(&integrate.Manager{
+		WSL:      w,
+		StateDir: optsWithResolvedStateDir(opts).StateDir,
+		Logger:   log,
+	}).RemoveAll(ctx)
 }
 
 // printStateCleanup ends an uninstall by saying what is still on disk and
