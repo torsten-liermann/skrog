@@ -39,10 +39,10 @@ type Engine interface {
 	// "repair a healthy engine" would make "the loop restarted the engine"
 	// unanswerable -- from the tests and from the log alike.
 	Reapply(ctx context.Context) error
-	// Stop terminates the engine's own distro — and only that distro. Stopping
-	// anything wider (another distro, wsl --shutdown) is off the table by
-	// design: Skrog shares the machine (PLAN §02, the Docker Desktop incident
-	// on #35).
+	// Stop shuts down dockerd cleanly and terminates the engine's own distro —
+	// and only that distro. Stopping anything wider (another distro, wsl
+	// --shutdown) is off the table by design: Skrog shares the machine (PLAN
+	// §02, the Docker Desktop incident on #35).
 	Stop(ctx context.Context) error
 }
 
@@ -867,9 +867,9 @@ func (s *Supervisor) Serving() bool {
 //
 // All three run wsl.exe, which has no deadline of its own. Under the lock, a
 // wedged wslservice used to block the tick forever, and with it every pipe
-// connection waiting in Demand. A stop is a `wsl --terminate` plus the
-// emulation cleanup, normally a second or two; the container probe is one
-// round trip.
+// connection waiting in Demand. A stop asks dockerd to shut down (bounded to
+// 30s), cleans up emulation handlers, and runs `wsl --terminate`; the
+// container probe is one round trip.
 //
 // A start is a few seconds warm and rarely over half a minute cold, and its
 // wait for dockerd's socket is already capped at

@@ -388,10 +388,14 @@ func bounceEngine(ctx context.Context, p *provision.Provisioner, opts provision.
 		return p.StartEngine(ctx, startOptions(ctx, opts))
 	}
 
+	// Only an engine that is up gets stopped by the supervisor. With dockerd
+	// already down there is nothing to wait for, and the distro may well be
+	// running: writing daemon.json boots it.
+	wasUp := p.EngineRunning(ctx, opts)
 	if err := supervise.WriteDesired(opts.StateDir, supervise.DesiredStopped); err != nil {
 		return err
 	}
-	if !waitFor(ctx, settle, func() bool { return !p.EngineRunning(ctx, opts) }) {
+	if wasUp && !waitForDistroStopped(ctx, p, opts, settle) {
 		return fmt.Errorf("engine did not stop within %s", settle)
 	}
 	if err := supervise.WriteDesired(opts.StateDir, supervise.DesiredRunning); err != nil {

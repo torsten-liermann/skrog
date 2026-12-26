@@ -1,11 +1,13 @@
 package provision_test
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -53,10 +55,21 @@ type fakeWSL struct {
 	delayExecContaining string
 	execDelay           time.Duration
 
-	// order interleaves Exec and Start calls, which the separate slices cannot:
-	// #398 made the pre-launch steps concurrent, and what has to hold is that
-	// every one of them finishes BEFORE dockerd is launched.
+	// order interleaves Exec, Start and Terminate calls, which the separate
+	// slices cannot: #398 made the pre-launch steps concurrent, and what has to
+	// hold is that every one of them finishes BEFORE dockerd is launched.
 	order []string
+
+	// execDeadlines mirrors execs, recording each call's ctx deadline (zero if
+	// unset). listDeadlines does the same for List. terminateCtxErr and
+	// terminateDeadline record ctx state at the moment Terminate ran.
+	execDeadlines     []time.Time
+	listDeadlines     []time.Time
+	terminateCtxErr   error
+	terminateDeadline time.Time
+
+	listDelay time.Duration
+	onExec    func(args []string)
 
 	engineVersionFile string
 	agentVersion      string // skrog-agent -version output
@@ -117,15 +130,32 @@ func (f *fakeWSL) Unregister(_ context.Context, distro string) error {
 	return nil
 }
 
-func (f *fakeWSL) Terminate(_ context.Context, distro string) error {
+func (f *fakeWSL) Terminate(ctx context.Context, distro string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.terminateCtxErr = ctx.Err()
+	f.terminateDeadline, _ = ctx.Deadline()
 	f.terminated = append(f.terminated, distro)
+	f.order = append(f.order, "terminate: "+distro)
 	f.setState(distro, "Stopped")
 	return nil
 }
 
-func (f *fakeWSL) List(context.Context) ([]wsl.Distro, error) {
+func (f *fakeWSL) List(ctx context.Context) ([]wsl.Distro, error) {
+	f.mu.Lock()
+	dl, _ := ctx.Deadline()
+	f.listDeadlines = append(f.listDeadlines, dl)
+	delay := f.listDelay
+	f.mu.Unlock()
+
+	if delay > 0 {
+		select {
+		case <-time.After(delay):
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.listErr != nil {
@@ -136,11 +166,19 @@ func (f *fakeWSL) List(context.Context) ([]wsl.Distro, error) {
 	return out, nil
 }
 
-func (f *fakeWSL) Exec(_ context.Context, _, _ string, args ...string) (string, error) {
+func (f *fakeWSL) Exec(ctx context.Context, _, _ string, args ...string) (string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	dl, _ := ctx.Deadline()
+	f.execDeadlines = append(f.execDeadlines, dl)
 	f.execs = append(f.execs, args)
 	f.order = append(f.order, "exec: "+strings.Join(args, " "))
+	onExec := f.onExec
+	if onExec != nil {
+		f.mu.Unlock()
+		onExec(args)
+		f.mu.Lock()
+	}
 	if f.execErr != nil {
 		return "", f.execErr
 	}
@@ -149,7 +187,12 @@ func (f *fakeWSL) Exec(_ context.Context, _, _ string, args ...string) (string, 
 		// lock, and holding one here would serialize the very overlap under
 		// test.
 		f.mu.Unlock()
-		time.Sleep(f.execDelay)
+		select {
+		case <-time.After(f.execDelay):
+		case <-ctx.Done():
+			f.mu.Lock()
+			return "", ctx.Err()
+		}
 		f.mu.Lock()
 	}
 	if f.panicOnExecContaining != "" && strings.Contains(strings.Join(args, " "), f.panicOnExecContaining) {
@@ -1238,5 +1281,244 @@ func TestInstallRecordsTheDataDirAbsolute(t *testing.T) {
 	}
 	if !filepath.IsAbs(m.DataDir) {
 		t.Errorf("manifest data dir = %q, want an absolute path", m.DataDir)
+	}
+}
+
+func TestStopEngineSignalsDockerdBeforeEmulationAndTerminate(t *testing.T) {
+	w := bootedWSL()
+	p := &provision.Provisioner{WSL: w, Logger: quietLogger()}
+
+	began := time.Now()
+	if err := p.StopEngine(context.Background(), provision.Options{}); err != nil {
+		t.Fatalf("StopEngine: %v", err)
+	}
+
+	if len(w.terminated) != 1 || w.terminated[0] != provision.DefaultDistro {
+		t.Fatalf("terminated = %v, want [%s]", w.terminated, provision.DefaultDistro)
+	}
+
+	stopIdx, emulIdx, termIdx := -1, -1, -1
+	var stopScript string
+	for i, entry := range w.order {
+		switch {
+		case strings.HasPrefix(entry, "exec: ") && strings.Contains(entry, "/var/run/docker.pid"):
+			stopIdx = i
+			stopScript = entry
+		case strings.HasPrefix(entry, "exec: ") && strings.Contains(entry, "/proc/sys/fs/binfmt_misc/"):
+			emulIdx = i
+		case entry == "terminate: "+provision.DefaultDistro:
+			termIdx = i
+		}
+	}
+	if stopIdx < 0 {
+		t.Fatalf("dockerd stop exec never ran; calls were:\n%s", strings.Join(w.order, "\n"))
+	}
+	if emulIdx < 0 {
+		t.Fatalf("RemoveEmulation exec never ran; calls were:\n%s", strings.Join(w.order, "\n"))
+	}
+	if termIdx < 0 {
+		t.Fatalf("Terminate never ran; calls were:\n%s", strings.Join(w.order, "\n"))
+	}
+	if !(stopIdx < emulIdx && emulIdx < termIdx) {
+		t.Errorf("order must be stop dockerd < remove emulation < terminate, got indices %d, %d, %d:\n%s",
+			stopIdx, emulIdx, termIdx, strings.Join(w.order, "\n"))
+	}
+
+	// The stop exec must be bounded even when the caller passed context.Background().
+	if len(w.execDeadlines) == 0 || w.execDeadlines[0].IsZero() {
+		t.Fatal("dockerd stop exec ran with no deadline")
+	}
+	if bound := w.execDeadlines[0].Sub(began); bound < 20*time.Second || bound > 40*time.Second {
+		t.Errorf("dockerd stop exec bound = %s, want ~30s", bound.Round(time.Millisecond))
+	}
+
+	// Verify the script checks process identity before signalling SIGTERM and
+	// polls until the process is gone rather than sleeping a fixed duration.
+	commCheck := strings.Index(stopScript, "/proc/$pid/comm")
+	killAt := strings.Index(stopScript, "kill -TERM")
+	waitAt := strings.Index(stopScript, "while ")
+	if commCheck < 0 || !strings.Contains(stopScript, `"dockerd"`) {
+		t.Errorf("stop script does not verify process identity via /proc/$pid/comm:\n%s", stopScript)
+	}
+	if killAt < 0 {
+		t.Errorf("stop script does not send SIGTERM:\n%s", stopScript)
+	}
+	if commCheck >= 0 && killAt >= 0 && commCheck > killAt {
+		t.Errorf("process identity must be checked before kill -TERM:\n%s", stopScript)
+	}
+	if waitAt < 0 || waitAt < killAt {
+		t.Errorf("stop script must wait in a loop after kill -TERM:\n%s", stopScript)
+	}
+}
+
+func TestStopEngineNeverBootsAStoppedDistro(t *testing.T) {
+	t.Run("stopped distro", func(t *testing.T) {
+		w := healthyWSL()
+		w.distros = []wsl.Distro{{Name: provision.DefaultDistro, State: "Stopped", Version: 2}}
+		p := &provision.Provisioner{WSL: w, Logger: quietLogger()}
+
+		if err := p.StopEngine(context.Background(), provision.Options{}); err != nil {
+			t.Fatalf("StopEngine: %v", err)
+		}
+		if len(w.execs) != 0 {
+			t.Errorf("StopEngine ran %d exec(s) against a stopped distro (would boot it): %v", len(w.execs), w.execs)
+		}
+		if len(w.terminated) != 1 || w.terminated[0] != provision.DefaultDistro {
+			t.Errorf("terminated = %v, want [%s]", w.terminated, provision.DefaultDistro)
+		}
+	})
+
+	t.Run("listing fails", func(t *testing.T) {
+		w := healthyWSL()
+		w.listErr = errors.New("wslservice unavailable")
+		p := &provision.Provisioner{WSL: w, Logger: quietLogger()}
+
+		if err := p.StopEngine(context.Background(), provision.Options{}); err != nil {
+			t.Fatalf("StopEngine: %v", err)
+		}
+		if len(w.execs) != 0 {
+			t.Errorf("StopEngine exec'd when distro state was unknown: %v", w.execs)
+		}
+		if len(w.terminated) != 1 || w.terminated[0] != provision.DefaultDistro {
+			t.Errorf("terminated = %v, want [%s]", w.terminated, provision.DefaultDistro)
+		}
+	})
+}
+
+func TestStopEngineTerminatesWhenExecFails(t *testing.T) {
+	w := bootedWSL()
+	w.execErr = errors.New("wsl: distribution wedged")
+
+	var logs bytes.Buffer
+	logger := slog.New(slog.NewTextHandler(&logs, nil))
+	p := &provision.Provisioner{WSL: w, Logger: logger}
+
+	if err := p.StopEngine(context.Background(), provision.Options{}); err != nil {
+		t.Fatalf("StopEngine: %v", err)
+	}
+	if len(w.terminated) != 1 || w.terminated[0] != provision.DefaultDistro {
+		t.Errorf("terminated = %v, want [%s]", w.terminated, provision.DefaultDistro)
+	}
+	if !strings.Contains(logs.String(), "level=WARN") {
+		t.Errorf("expected warning in logs, got:\n%s", logs.String())
+	}
+}
+
+func TestStopEngineTerminatesWhenExecTimesOutAndRespectsCallerDeadline(t *testing.T) {
+	for _, tc := range []struct {
+		name                string
+		delayExecContaining string
+	}{
+		// Slow dockerd: only the dockerd stop exec hangs.
+		{"slow dockerd", "/var/run/docker.pid"},
+		// Wedged distro: every exec hangs, including RemoveEmulation.
+		{"wedged distro", "sh"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := bootedWSL()
+			w.delayExecContaining = tc.delayExecContaining
+			w.execDelay = 10 * time.Second
+
+			var logs bytes.Buffer
+			logger := slog.New(slog.NewTextHandler(&logs, nil))
+			p := &provision.Provisioner{WSL: w, Logger: logger}
+
+			// Tighter than dockerdStopTimeout (30s): StopEngine must trim the
+			// exec budget so Terminate still runs with a live context.
+			ctx, cancel := context.WithTimeout(context.Background(), 600*time.Millisecond)
+			defer cancel()
+
+			if err := p.StopEngine(ctx, provision.Options{}); err != nil {
+				t.Fatalf("StopEngine: %v", err)
+			}
+			if len(w.terminated) != 1 || w.terminated[0] != provision.DefaultDistro {
+				t.Errorf("terminated = %v, want [%s]", w.terminated, provision.DefaultDistro)
+			}
+			if w.terminateCtxErr != nil {
+				t.Errorf("Terminate received an expired/cancelled context: %v", w.terminateCtxErr)
+			}
+			if !strings.Contains(logs.String(), "level=WARN") || !strings.Contains(logs.String(), "did not exit in time") {
+				t.Errorf("expected timeout warning in logs, got:\n%s", logs.String())
+			}
+		})
+	}
+}
+
+func TestStopEngineBoundsDistroListingAndTerminatesOnTimeout(t *testing.T) {
+	t.Run("bounded with background context", func(t *testing.T) {
+		w := bootedWSL()
+		p := &provision.Provisioner{WSL: w, Logger: quietLogger()}
+
+		began := time.Now()
+		if err := p.StopEngine(context.Background(), provision.Options{}); err != nil {
+			t.Fatalf("StopEngine: %v", err)
+		}
+		if len(w.listDeadlines) != 1 || w.listDeadlines[0].IsZero() {
+			t.Fatalf("DistroRunning listing ran with no deadline: %v", w.listDeadlines)
+		}
+		if bound := w.listDeadlines[0].Sub(began); bound <= 0 || bound > 15*time.Second {
+			t.Errorf("DistroRunning listing bound = %s, want a short positive timeout", bound.Round(time.Millisecond))
+		}
+	})
+
+	t.Run("hanging listing times out straight to terminate", func(t *testing.T) {
+		w := bootedWSL()
+		w.listDelay = 10 * time.Second
+
+		var logs bytes.Buffer
+		logger := slog.New(slog.NewTextHandler(&logs, nil))
+		p := &provision.Provisioner{WSL: w, Logger: logger}
+
+		ctx, cancel := context.WithTimeout(context.Background(), 600*time.Millisecond)
+		defer cancel()
+
+		if err := p.StopEngine(ctx, provision.Options{}); err != nil {
+			t.Fatalf("StopEngine: %v", err)
+		}
+		if len(w.execs) != 0 {
+			t.Errorf("StopEngine ran %d exec(s) after listing timed out: %v", len(w.execs), w.execs)
+		}
+		if len(w.terminated) != 1 || w.terminated[0] != provision.DefaultDistro {
+			t.Errorf("terminated = %v, want [%s]", w.terminated, provision.DefaultDistro)
+		}
+		if w.terminateCtxErr != nil {
+			t.Errorf("Terminate received an expired/cancelled context: %v", w.terminateCtxErr)
+		}
+		if !strings.Contains(logs.String(), "level=WARN") || !strings.Contains(logs.String(), "timed out") {
+			t.Errorf("expected timeout warning in logs, got:\n%s", logs.String())
+		}
+	})
+}
+
+func TestStopEngineTerminatesWhenCancelledDuringGracefulWait(t *testing.T) {
+	w := bootedWSL()
+	w.delayExecContaining = "/var/run/docker.pid"
+	w.execDelay = 10 * time.Second
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	w.onExec = func(args []string) {
+		if strings.Contains(strings.Join(args, " "), "/var/run/docker.pid") {
+			cancel()
+		}
+	}
+
+	p := &provision.Provisioner{WSL: w, Logger: quietLogger()}
+	if err := p.StopEngine(ctx, provision.Options{}); err != nil {
+		t.Fatalf("StopEngine: %v", err)
+	}
+	if len(w.terminated) != 1 || w.terminated[0] != provision.DefaultDistro {
+		t.Fatalf("terminated = %v, want [%s]", w.terminated, provision.DefaultDistro)
+	}
+	if w.terminateCtxErr != nil {
+		t.Errorf("Terminate received a cancelled context: %v", w.terminateCtxErr)
+	}
+	if w.terminateDeadline.IsZero() {
+		t.Error("fallback Terminate context must be bounded by a timeout")
+	} else if rem := time.Until(w.terminateDeadline); rem <= 0 || rem > 10*time.Second {
+		t.Errorf("fallback Terminate timeout remaining = %s, want short bound", rem.Round(time.Millisecond))
+	}
+	if len(w.execs) != 1 {
+		t.Errorf("expected only the aborted dockerd stop exec, got %d exec(s): %v", len(w.execs), w.execs)
 	}
 }
