@@ -410,21 +410,31 @@ const (
 
 // proxyEnv builds the shell env file dockerd sources: HTTP(S)_PROXY and NO_PROXY
 // in both cases. Empty proxy yields an empty file (clears any prior setting).
-func proxyEnv(proxy, noProxy string) string {
+// Values are single-quoted for POSIX sh so $, backticks, $(...) and backslashes
+// are taken literally when the file is sourced.
+func proxyEnv(proxy, noProxy string) (string, error) {
+	if strings.ContainsAny(proxy, "\r\n\x00") {
+		return "", errors.New("proxy value must not contain line breaks or NUL bytes")
+	}
 	proxy = strings.TrimSpace(proxy)
 	if proxy == "" {
-		return ""
+		return "", nil
+	}
+	if strings.ContainsAny(noProxy, "\r\n\x00") {
+		return "", errors.New("no-proxy value must not contain line breaks or NUL bytes")
 	}
 	var b strings.Builder
+	qProxy := integrate.ShQuote(proxy)
 	for _, k := range []string{"HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"} {
-		fmt.Fprintf(&b, "export %s=%q\n", k, proxy)
+		fmt.Fprintf(&b, "export %s=%s\n", k, qProxy)
 	}
 	np := "localhost,127.0.0.1"
 	if extra := strings.TrimSpace(noProxy); extra != "" {
 		np += "," + extra
 	}
-	fmt.Fprintf(&b, "export NO_PROXY=%q\nexport no_proxy=%q\n", np, np)
-	return b.String()
+	qNoProxy := integrate.ShQuote(np)
+	fmt.Fprintf(&b, "export NO_PROXY=%s\nexport no_proxy=%s\n", qNoProxy, qNoProxy)
+	return b.String(), nil
 }
 
 // applyNetwork writes the proxy env file and installs (or removes) the host CA
@@ -437,8 +447,12 @@ func (p *Provisioner) applyNetwork(ctx context.Context, opts Options) error {
 		p.logger().Info("engine proxy from the Windows settings", "proxy", opts.Network.Proxy,
 			"noProxy", opts.Network.NoProxy, "note", opts.Network.ProxyNote)
 	}
-	envErr := p.writeDistroFile(ctx, opts, "/etc/skrog/network.env",
-		[]byte(proxyEnv(opts.Network.Proxy, opts.Network.NoProxy)))
+	env, err := proxyEnv(opts.Network.Proxy, opts.Network.NoProxy)
+	if err != nil {
+		p.logger().Warn("ignoring invalid engine proxy config", "error", err)
+		env = ""
+	}
+	envErr := p.writeDistroFile(ctx, opts, "/etc/skrog/network.env", []byte(env))
 	if envErr != nil {
 		p.logger().Warn("could not write engine proxy config", "error", envErr)
 		if wsl.CannotRun(wsl.ErrorCode(envErr)) {

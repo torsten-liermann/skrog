@@ -246,6 +246,23 @@ func TestRemoveStopsAndDeletesTheRelay(t *testing.T) {
 	}
 }
 
+func TestShQuote(t *testing.T) {
+	cases := []struct {
+		in, want string
+	}{
+		{"", "''"},
+		{"plain", "'plain'"},
+		{"a'b", `'a'\''b'`},
+		{"''", `''\'''\'''`},
+		{`$HOME $(id) ` + "`id`" + ` \" %20`, `'$HOME $(id) ` + "`id`" + ` \" %20'`},
+	}
+	for _, tc := range cases {
+		if got := ShQuote(tc.in); got != tc.want {
+			t.Errorf("ShQuote(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}
+
 // Idle accounting probes the engine socket only for raw integrations; a
 // record written before the relay existed has no gated list and is raw.
 func TestRawCountSeparatesTransports(t *testing.T) {
