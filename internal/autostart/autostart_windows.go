@@ -92,9 +92,23 @@ func Disable() error {
 // the entry belonging to the primary. Returns whether an entry was removed.
 func DisableIfOwned(installDir string) (bool, error) {
 	enabled, cmd, err := Status()
-	if err != nil || !enabled {
+	if err != nil || !enabled || !startsFrom(cmd, installDir) {
 		return false, err
 	}
+	return true, Disable()
+}
+
+// DisableEngineIfOwned is DisableIfOwned for a named engine's logon entry.
+func DisableEngineIfOwned(engine, installDir string) (bool, error) {
+	enabled, cmd, err := EngineStatus(engine)
+	if err != nil || !enabled || !startsFrom(cmd, installDir) {
+		return false, err
+	}
+	return true, DisableEngine(engine)
+}
+
+// startsFrom reports whether a Run-key command launches a binary in installDir.
+func startsFrom(cmd, installDir string) bool {
 	registered := strings.ToLower(filepath.Clean(strings.Trim(cmd, `"`)))
 
 	// Compare against BOTH the resolved and the raw spelling of the directory.
@@ -112,10 +126,10 @@ func DisableIfOwned(installDir string) (bool, error) {
 	for _, d := range []string{resolvePath(installDir), installDir} {
 		dir := strings.ToLower(filepath.Clean(d))
 		if strings.HasPrefix(registered, dir+string(filepath.Separator)) {
-			return true, Disable()
+			return true
 		}
 	}
-	return false, nil // someone else's entry; leave it alone
+	return false // someone else's entry; leave it alone
 }
 
 // Status returns whether autostart is registered, and the command if so.

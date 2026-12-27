@@ -374,6 +374,119 @@ When set to a repository other than `wslkit/skrog`:
 The value must be a GitHub `owner/name` slug. Validate it in CI with
 `go test -run TestConfiguredRepoIsValid -ldflags "-X github.com/wslkit/skrog/internal/buildinfo.Repo=$repo" ./internal/buildinfo`.
 
+## Building your own releases
+
+`scripts/build-release.sh` builds a complete set of Windows release packages on
+any Linux host with Docker — no GitHub Actions and no Windows machine required.
+Go compilation runs in the pinned `golang` image from `guest/rootfs/versions.env`;
+signing, ZIP creation and MSI packaging run in the container built from
+`scripts/build-release.Dockerfile` (pinned Debian base digest with
+`osslsigncode`, `msitools`, `wixl`, `zip`, `faketime`, `ca-certificates` and
+`openssl`), so nothing besides Docker needs to be installed on the build host.
+
+```bash
+./scripts/build-release.sh \
+  --version 1.2.3 \
+  --repo acme/skrog \
+  --rootfs /path/to/rootfs-dir \
+  --sign-pfx /path/to/codesign.pfx \
+  --sign-pass-file /path/to/codesign.pass \
+  --timestamp-url http://timestamp.digicert.com \
+  ./dist
+```
+
+Outputs in `<output-dir>`:
+
+- `skrog_<version>_windows_{amd64,arm64}.zip` — same layout and contents as the
+  official release (`skrog.exe`, `skrogw.exe`, `skrogtray.exe`, `skrog-relay`,
+  `LICENSE`, `README.md`, `completions/`).
+- `skrog_<version>_windows_{amd64,arm64}.msi` — per-user Windows Installer
+  packages built with `wixl` and `msibuild` from `scripts/skrog.wxs`.
+- `skrog-bundle-<engine>-<revision>-<arch>.zip` — one offline bundle per
+  `skrog-rootfs-*.tar.gz` (verified against its companion `.sha256`) in
+  `--rootfs`, built with `tools/mkbundle` (reusing `internal/bundle`) so
+  `skrog install --offline <bundle>` installs that exact root filesystem.
+- `SHA256SUMS` — LF-terminated SHA-256 checksums over every output file.
+
+### Code signing
+
+Pass `--sign-pfx <file>` and `--sign-pass-file <file>` to Authenticode-sign
+`skrog.exe`, `skrogw.exe`, `skrogtray.exe` and both `.msi` packages with
+`osslsigncode` (SHA-256, plus RFC 3161 timestamping when `--timestamp-url` is
+given). The password file is mounted read-only into the container and read via
+`-readpass`; it is never passed on a command line or printed to logs. Every
+signature is verified with `osslsigncode verify` immediately after signing.
+Never commit certificates, private keys or password files to the repository.
+
+Without `--sign-pfx`, the script produces unsigned binaries and MSIs and says so
+explicitly.
+
+### MSI behaviour and `wixl` notes
+
+Each `.msi` installs per-user without administrator rights into
+`%LOCALAPPDATA%\Programs\skrog`, appends that directory to the user `PATH`, and
+creates a Start menu entry (`Skrog\Skrog Tray`) for `skrogtray.exe`. A stable
+`UpgradeCode` and `MajorUpgrade` ensure newer versions replace older ones.
+Uninstalling removes only the installed files, Start menu shortcut and `PATH`
+entry; it never removes the WSL2 engine, images, volumes or settings. To remove
+the engine and its data, run `skrog uninstall` **before** uninstalling the
+package (`skrog.exe` is gone once the package is removed).
+
+Three immediate per-user custom actions (never elevated, return code ignored)
+invoke `skrogw.exe --installer <verb>` so no console window flashes:
+
+- `InstallerStop` (after `CostFinalize`, before `InstallValidate`, when
+  `NOT REMOVE`): runs `skrogw.exe --installer stop` on install, upgrade and
+  reinstall (including a first MSI install over a hand-unpacked ZIP in the same
+  directory) to stop running supervisors while keeping containers running, and
+  records their state directories.
+- `InstallerRemove` (before `InstallValidate`, when
+  `REMOVE="ALL" AND NOT UPGRADINGPRODUCTCODE`): runs
+  `skrogw.exe --installer remove` on a real uninstall to stop running engines
+  and supervisors cleanly and disable logon autostart without touching distros,
+  images, volumes or settings.
+- `InstallerStart` (after `InstallFinalize`, when `NOT REMOVE`): runs
+  `skrogw.exe --installer start` to restart recorded (and any still-running
+  older) supervisors onto the new binary and delete the record.
+
+`MSIRESTARTMANAGERCONTROL=Disable` keeps Restart Manager from timing out on the
+windowless supervisor processes, and `REBOOT=ReallySuppress` prevents reboot
+prompts if a file from an older build is still in use so Windows Installer
+moves it aside and `InstallerStart` restarts the supervisor from the new binary.
+`msiexec` then returns 3010 instead of 0: the update is complete, and the next
+reboot only deletes the files that were moved aside. This happens once, when the
+MSI replaces a running release that has no `installer` command yet.
+
+`InstallerStart` starts the supervisor, not the engine: an engine the user had
+stopped, or that was idle, stays that way.
+
+Four `wixl` limitations are handled deliberately:
+
+- `wixl` does not ship `WixUIExtension`, so the installer uses Windows
+  Installer's built-in basic UI (and supports silent deployment with
+  `msiexec /i skrog_<version>_windows_amd64.msi /qn`).
+- `wixl` 0.106 does not accept `-a arm64`, so the arm64 MSI is compiled with
+  64-bit components (`-a x64`, `InstallerVersion=500`) and its Summary
+  Information `Template` is set to `Arm64;1033` via `msibuild -s`.
+- `wixl` 0.106 inverts `Permanent` on `<Environment>` and writes a random UUID
+  into the MSI string pool, so the `Environment` table (`SkrogPath`, `=-PATH`
+  to remove `[INSTALLDIR]` from user `PATH` on uninstall) and its standard
+  `RemoveEnvironmentStrings`/`WriteEnvironmentStrings` actions are added via
+  `msibuild -i`.
+- `wixl` 0.106 does not support `Directory` on `<CustomAction>` and places
+  `Before="InstallValidate"` custom actions ahead of `FindRelatedProducts` and
+  `CostFinalize`, so `CustomAction` and its `InstallExecuteSequence` rows are
+  added via `msibuild -i`.
+
+### Reproducibility
+
+Binaries are compiled with `-trimpath`, staged files and MSI metadata use a
+fixed UTC timestamp (`SOURCE_DATE_EPOCH` if set, otherwise the git `HEAD` commit
+timestamp), ZIP entries are sorted with `-X`, and MSI `ProductCode` and
+`PackageCode` UUIDs are derived deterministically from version, architecture and
+repository. Running the script twice on the same commit without signing produces
+byte-for-byte identical ZIPs, MSIs, offline bundles and `SHA256SUMS`.
+
 ## What is not in place yet
 
 - **Code signing.** No longer tied to a release number. The SignPath

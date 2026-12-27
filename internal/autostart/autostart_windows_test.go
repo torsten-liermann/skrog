@@ -327,3 +327,23 @@ func TestEnableEngineRefusesWithoutLauncher(t *testing.T) {
 		t.Error("a refused EnableEngine left an entry behind")
 	}
 }
+
+func TestDisableEngineIfOwnedProtectsOtherInstalls(t *testing.T) {
+	useScratchKey(t)
+	owner := fakeInstall(t, true)
+	if err := EnableEngine(owner, "api", `C:\state\api`); err != nil {
+		t.Fatal(err)
+	}
+	if removed, err := DisableEngineIfOwned("api", t.TempDir()); err != nil || removed {
+		t.Fatalf("another install: removed = %v, err = %v; want the entry kept", removed, err)
+	}
+	if enabled, _, _ := EngineStatus("api"); !enabled {
+		t.Fatal("the owner's entry is gone")
+	}
+	if removed, err := DisableEngineIfOwned("api", filepath.Dir(owner)); err != nil || !removed {
+		t.Fatalf("owner: removed = %v, err = %v; want it removed", removed, err)
+	}
+	if enabled, _, _ := EngineStatus("api"); enabled {
+		t.Error("entry survived its owner's removal")
+	}
+}

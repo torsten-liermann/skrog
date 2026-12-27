@@ -10,12 +10,18 @@ import (
 
 // Owner is a package manager that installed, and therefore owns, this binary.
 type Owner struct {
-	// Name is how the user knows it: "winget", "scoop", "Chocolatey".
+	// Name is how the user knows it: "winget", "scoop", "Chocolatey",
+	// "Windows Installer".
 	Name string
 
 	// Command upgrades Skrog the way that manager expects.
 	Command string
 }
+
+// msiInstallDir reads the per-user MSI install directory from the registry;
+// replaceable in tests so Windows Installer ownership can be exercised
+// hermetically and on Linux.
+var msiInstallDir = readMSIInstallDir
 
 // OwnedBy reports the package manager that owns the binary at exe, if any.
 //
@@ -114,6 +120,19 @@ func candidates() []candidate {
 		out = append(out, candidate{
 			root:  filepath.Join(choco, "lib", "skrog"),
 			owner: Owner{Name: "Chocolatey", Command: "choco upgrade skrog"},
+		})
+	}
+
+	// Per-user MSI installs record their target directory in
+	// HKCU\Software\Skrog\InstallDir; a hand-unpacked zip in the same folder
+	// has no such value and stays unmanaged.
+	if msiDir := msiInstallDir(); msiDir != "" {
+		out = append(out, candidate{
+			root: msiDir,
+			owner: Owner{
+				Name:    "Windows Installer",
+				Command: "install the new .msi from " + buildinfo.ReleasesPageURL(),
+			},
 		})
 	}
 

@@ -157,6 +157,10 @@ func main() {
 		// Plumbing for `wsl-integrate` (#656), run once per connection
 		// through WSL interop. Not in the command list: nobody types it.
 		os.Exit(runPipeRelay(os.Args[2:]))
+	case "installer":
+		// Plumbing called by the Windows Installer (MSI) during install,
+		// upgrade, and uninstall. Not in the command list: nobody types it.
+		os.Exit(runInstaller(os.Args[2:]))
 	}
 
 	for _, c := range commands() {

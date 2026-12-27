@@ -1,0 +1,124 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Per-user Windows Installer definition for Skrog, compiled with wixl (msitools).
+
+  Installs without administrator rights into %LOCALAPPDATA%\Programs\skrog,
+  appends that directory to the user PATH, and adds a Start menu shortcut for
+  the status tray. Immediate per-user custom actions (added by
+  scripts/build-release.sh via msibuild because wixl 0.106 cannot express
+  Type 34/98 directory-executable actions or sequence them before
+  InstallValidate) call skrogw.exe to stop running supervisors before file
+  replacement, restart them afterwards, and cleanly stop the engine and
+  disable autostart on a real uninstall.
+
+  UpgradeCode and component GUIDs are permanent: changing UpgradeCode breaks
+  MajorUpgrade replacement of earlier releases. ProductCode is derived
+  deterministically per (version, arch, repo) by scripts/build-release.sh so
+  every new version replaces the previous one while rebuilds stay identical.
+-->
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+  <Product
+    Id="$(var.ProductCode)"
+    Name="Skrog"
+    Language="1033"
+    Version="$(var.ProductVersion)"
+    Manufacturer="Skrog"
+    UpgradeCode="7B8C5E1A-4D2F-5A91-9C3E-8E6F1A4B2D70">
+
+    <Package
+      InstallerVersion="500"
+      Compressed="yes"
+      InstallScope="perUser"
+      Description="Skrog $(var.DisplayVersion) ($(var.Arch))"
+      Comments="Installs Skrog per-user into %LOCALAPPDATA%\Programs\skrog. Uninstalling removes only Skrog files, the Start menu shortcut, and the PATH entry; it never removes the WSL2 engine, images, or volumes. Run 'skrog uninstall' before uninstalling the package to remove the engine and its data." />
+
+    <MajorUpgrade
+      AllowSameVersionUpgrades="yes"
+      DowngradeErrorMessage="A newer version of Skrog is already installed." />
+
+    <Media Id="1" Cabinet="skrog.cab" EmbedCab="yes" />
+
+    <Icon Id="skrog.ico" SourceFile="$(var.IconFile)" />
+    <Property Id="ARPPRODUCTICON" Value="skrog.ico" />
+    <Property Id="ARPHELPLINK" Value="$(var.RepoURL)" />
+    <Property Id="ARPURLINFOABOUT" Value="$(var.RepoURL)" />
+    <Property Id="ARPCOMMENTS" Value="Version $(var.DisplayVersion) ($(var.Arch)). Uninstalling removes only Skrog files and the PATH entry; the WSL2 engine, images, and volumes are kept. Run 'skrog uninstall' before uninstalling the package to remove them." />
+    <!--
+      skrogw.exe and skrog.exe (the supervisor) hold their files open and have
+      no window. Without MSIRESTARTMANAGERCONTROL=Disable, Restart Manager waits
+      30 s for them, gives up, and the Windows Installer service dies with exit
+      1601. REBOOT=ReallySuppress ensures a file still in use (for example when
+      upgrading over an older release that did not know `installer stop`) never
+      prompts for a reboot: Windows Installer moves it aside and the
+      post-install custom action restarts the supervisor from the new binary.
+    -->
+    <Property Id="MSIRESTARTMANAGERCONTROL" Value="Disable" />
+    <Property Id="REBOOT" Value="ReallySuppress" />
+
+    <Directory Id="TARGETDIR" Name="SourceDir">
+      <Directory Id="LocalAppDataFolder">
+        <Directory Id="ProgramsDir" Name="Programs">
+          <Directory Id="INSTALLDIR" Name="skrog">
+            <Component Id="BinariesComponent" Guid="2A6E1C4D-9B35-5E72-A1F4-6C8D3E5A9B12">
+              <RegistryValue Root="HKCU" Key="Software\Skrog" Name="InstallDir" Type="string" Value="[INSTALLDIR]" KeyPath="yes" />
+              <File Id="SkrogExe" Name="skrog.exe" Source="$(var.StageDir)/skrog.exe" />
+              <File Id="SkrogwExe" Name="skrogw.exe" Source="$(var.StageDir)/skrogw.exe" />
+              <File Id="SkrogtrayExe" Name="skrogtray.exe" Source="$(var.StageDir)/skrogtray.exe" />
+              <File Id="SkrogRelay" Name="skrog-relay" Source="$(var.StageDir)/skrog-relay" />
+              <File Id="LicenseFile" Name="LICENSE" Source="$(var.StageDir)/LICENSE" />
+              <File Id="ReadmeFile" Name="README.md" Source="$(var.StageDir)/README.md" />
+              <RemoveFolder Id="RemoveInstallDir" On="uninstall" />
+            </Component>
+
+            <Component Id="PathComponent" Guid="6F4B8D2E-1C73-5A94-B8E2-3D9F5A1C7E40">
+              <RegistryValue Root="HKCU" Key="Software\Skrog" Name="PathEntry" Type="integer" Value="1" KeyPath="yes" />
+              <!--
+                The Environment row (SkrogPath: =-PATH -> [~];[INSTALLDIR]) and
+                its standard RemoveEnvironmentStrings/WriteEnvironmentStrings
+                actions are added by scripts/build-release.sh via msibuild:
+                wixl 0.106 inverts Permanent on <Environment> and leaves a
+                random UUID in the MSI string pool, breaking reproducibility.
+              -->
+            </Component>
+
+            <Directory Id="CompletionsDir" Name="completions">
+              <Component Id="CompletionsComponent" Guid="9D3A7F51-8E24-5B63-8C19-4A2E7D6F0B83">
+                <RegistryValue Root="HKCU" Key="Software\Skrog" Name="Completions" Type="integer" Value="1" KeyPath="yes" />
+                <File Id="CompletionBash" Name="skrog.bash" Source="$(var.StageDir)/completions/skrog.bash" />
+                <File Id="CompletionPs1" Name="skrog.ps1" Source="$(var.StageDir)/completions/skrog.ps1" />
+                <RemoveFolder Id="RemoveCompletionsDir" On="uninstall" />
+              </Component>
+            </Directory>
+          </Directory>
+        </Directory>
+      </Directory>
+
+      <Directory Id="ProgramMenuFolder">
+        <Directory Id="SkrogMenuDir" Name="Skrog">
+          <Component Id="TrayShortcutComponent" Guid="4E7C2B89-5F16-5D40-9A38-7B1E6C4D8F25">
+            <RegistryValue Root="HKCU" Key="Software\Skrog" Name="TrayShortcut" Type="integer" Value="1" KeyPath="yes" />
+            <Shortcut
+              Id="SkrogTrayShortcut"
+              Name="Skrog Tray"
+              Description="Skrog status tray"
+              Target="[INSTALLDIR]skrogtray.exe"
+              WorkingDirectory="INSTALLDIR"
+              Icon="skrog.ico" />
+            <RemoveFolder Id="RemoveSkrogMenuDir" On="uninstall" />
+          </Component>
+        </Directory>
+      </Directory>
+    </Directory>
+
+    <Feature
+      Id="SkrogFeature"
+      Title="Skrog"
+      Description="Skrog CLI, supervisor launcher, status tray, and WSL relay. Uninstalling removes only files and the PATH entry; run 'skrog uninstall' before uninstalling the package to remove the WSL2 engine, images, and volumes."
+      Level="1">
+      <ComponentRef Id="BinariesComponent" />
+      <ComponentRef Id="PathComponent" />
+      <ComponentRef Id="CompletionsComponent" />
+      <ComponentRef Id="TrayShortcutComponent" />
+    </Feature>
+  </Product>
+</Wix>
