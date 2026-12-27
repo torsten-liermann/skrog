@@ -96,6 +96,11 @@ var stateEntries = map[string]stateClass{
 // stateEntryClass looks a directory entry up, seeing through the suffixes
 // Skrog's writers add: an atomic write's ".tmp" and a rotated log's ".N".
 func stateEntryClass(name string) (stateClass, bool) {
+	// Scratch files for writes into the distro, left by a process that was
+	// killed. They can hold the proxy settings, credentials included.
+	if strings.HasPrefix(name, ".distrowrite-") {
+		return stateRemove, true
+	}
 	base := strings.TrimSuffix(name, ".tmp")
 	if i := strings.LastIndexByte(base, '.'); i > 0 {
 		if _, err := strconv.Atoi(base[i+1:]); err == nil {
