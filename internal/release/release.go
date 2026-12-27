@@ -112,9 +112,14 @@ func (e *ErrNotPublished) Error() string {
 
 // Load parses the embedded manifest.
 func Load() (*Manifest, error) {
+	return Parse(manifestJSON)
+}
+
+// Parse decodes and validates a release manifest.
+func Parse(data []byte) (*Manifest, error) {
 	var m Manifest
-	if err := json.Unmarshal(manifestJSON, &m); err != nil {
-		return nil, fmt.Errorf("parsing embedded release manifest: %w", err)
+	if err := json.Unmarshal(data, &m); err != nil {
+		return nil, fmt.Errorf("parsing release manifest: %w", err)
 	}
 	// 2 since #388: rootfs became a map keyed by GOARCH. Schema 1 had a single
 	// rootfs object, which json.Unmarshal would quietly decode into an empty

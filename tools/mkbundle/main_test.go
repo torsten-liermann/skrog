@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/wslkit/skrog/internal/bundle"
+	"github.com/wslkit/skrog/tools/internal/rootfs"
 )
 
 func writeTarGz(t *testing.T, p string, files map[string]string) string {
@@ -53,19 +54,19 @@ func writeTarGz(t *testing.T, p string, files map[string]string) string {
 
 func TestRunUsesRootfsMetadataAndVerifiesSHA256(t *testing.T) {
 	dir := t.TempDir()
-	rootfs := filepath.Join(dir, "skrog-rootfs-29.10.2-1-amd64.tar.gz")
-	wantSHA := writeTarGz(t, rootfs, map[string]string{
+	rootfsPath := filepath.Join(dir, "skrog-rootfs-29.10.2-1-amd64.tar.gz")
+	wantSHA := writeTarGz(t, rootfsPath, map[string]string{
 		"etc/skrog/engine-version": "29.10.2\n",
 		"etc/skrog/agent-version":  "1\n",
 	})
-	shaPath := rootfs + ".sha256"
+	shaPath := rootfsPath + ".sha256"
 	if err := os.WriteFile(shaPath, []byte(wantSHA+"  skrog-rootfs-29.10.2-1-amd64.tar.gz\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 
 	outDir := filepath.Join(dir, "out")
 	out, err := run(options{
-		rootfsPath: rootfs,
+		rootfsPath: rootfsPath,
 		sha256File: shaPath,
 		outDir:     outDir,
 		repo:       "acme/skrog",
@@ -100,7 +101,7 @@ func TestRunUsesRootfsMetadataAndVerifiesSHA256(t *testing.T) {
 	if err := b.ExtractRootfs(extracted); err != nil {
 		t.Fatalf("ExtractRootfs failed: %v", err)
 	}
-	gotSHA, err := sha256File(extracted)
+	gotSHA, err := rootfs.SHA256File(extracted)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -129,44 +130,6 @@ func TestRunRejectsSHA256Mismatch(t *testing.T) {
 	}
 }
 
-func TestDetectEngineVersionFallsBackToFilename(t *testing.T) {
-	dir := t.TempDir()
-	rootfs := filepath.Join(dir, "skrog-rootfs-29.9.1-2-arm64.tar.gz")
-	writeTarGz(t, rootfs, map[string]string{"etc/os-release": "Alpine\n"})
-
-	v, err := detectEngineVersion(rootfs)
-	if err != nil {
-		t.Fatalf("detectEngineVersion failed: %v", err)
-	}
-	if v != "29.9.1" {
-		t.Errorf("version = %q, want 29.9.1", v)
-	}
-}
-
-func TestDetectEngineVersionMetadataBeatsFilename(t *testing.T) {
-	dir := t.TempDir()
-	rootfs := filepath.Join(dir, "custom-rootfs.tar.gz")
-	writeTarGz(t, rootfs, map[string]string{"./etc/skrog/engine-version": "29.10.2\n"})
-
-	v, err := detectEngineVersion(rootfs)
-	if err != nil {
-		t.Fatalf("detectEngineVersion failed: %v", err)
-	}
-	if v != "29.10.2" {
-		t.Errorf("version = %q, want 29.10.2", v)
-	}
-}
-
-func TestDetectEngineVersionErrorsWhenUnknown(t *testing.T) {
-	dir := t.TempDir()
-	rootfs := filepath.Join(dir, "mystery.tar.gz")
-	writeTarGz(t, rootfs, map[string]string{"etc/hostname": "skrog\n"})
-
-	if _, err := detectEngineVersion(rootfs); err == nil {
-		t.Fatal("expected error when neither metadata nor filename has engine version")
-	}
-}
-
 func TestRunRejectsInvalidRepo(t *testing.T) {
 	dir := t.TempDir()
 	rootfs := filepath.Join(dir, "skrog-rootfs-29.10.2-1-amd64.tar.gz")
@@ -184,22 +147,22 @@ func TestRunRejectsInvalidRepo(t *testing.T) {
 
 func TestRunIsDeterministic(t *testing.T) {
 	dir := t.TempDir()
-	rootfs := filepath.Join(dir, "skrog-rootfs-29.10.2-1-amd64.tar.gz")
-	writeTarGz(t, rootfs, map[string]string{"etc/skrog/engine-version": "29.10.2\n"})
+	rootfsPath := filepath.Join(dir, "skrog-rootfs-29.10.2-1-amd64.tar.gz")
+	writeTarGz(t, rootfsPath, map[string]string{"etc/skrog/engine-version": "29.10.2\n"})
 
 	out1 := filepath.Join(dir, "b1.zip")
 	out2 := filepath.Join(dir, "b2.zip")
-	if _, err := run(options{rootfsPath: rootfs, outPath: out1}); err != nil {
+	if _, err := run(options{rootfsPath: rootfsPath, outPath: out1}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := run(options{rootfsPath: rootfs, outPath: out2}); err != nil {
+	if _, err := run(options{rootfsPath: rootfsPath, outPath: out2}); err != nil {
 		t.Fatal(err)
 	}
-	h1, err := sha256File(out1)
+	h1, err := rootfs.SHA256File(out1)
 	if err != nil {
 		t.Fatal(err)
 	}
-	h2, err := sha256File(out2)
+	h2, err := rootfs.SHA256File(out2)
 	if err != nil {
 		t.Fatal(err)
 	}

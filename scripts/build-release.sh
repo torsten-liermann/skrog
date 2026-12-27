@@ -35,7 +35,8 @@ Options:
   --repo <owner/name>        Override the source GitHub repository stamped into
                              skrog.exe and skrogtray.exe (default: wslkit/skrog).
   --rootfs <dir>             Directory containing skrog-rootfs-*.tar.gz and matching
-                             .sha256 file(s) to pack into offline bundle(s).
+                             .sha256 file(s) to embed in the release manifest and
+                             pack into offline bundle(s).
   --sign-pfx <file>          PKCS#12 (.pfx/.p12) code-signing certificate.
   --sign-pass-file <file>    File containing the PFX password (never logged or
                              passed on a command line).
@@ -258,7 +259,7 @@ out_dir="$(cd "$out_dir" && pwd)"
 work="$(mktemp -d)"
 trap 'chmod -R u+w "$work" 2>/dev/null || true; rm -rf "$work"' EXIT
 
-mkdir -p "$work/stage/amd64" "$work/stage/arm64" "$work/bundles" "$work/out"
+mkdir -p "$work/stage/amd64" "$work/stage/arm64" "$work/bundles" "$work/manifest" "$work/out"
 gomodcache="${GO_MOD_CACHE:-$work/gomodcache}"
 mkdir -p "$gomodcache"
 
@@ -268,6 +269,7 @@ go_mounts=(
     -v "$repo_root:/src:ro"
     -v "$work/stage:/out"
     -v "$work/bundles:/bundles"
+    -v "$work/manifest:/manifest"
     -v "$gomodcache:/go/pkg/mod"
 )
 if [ -n "$rootfs_dir" ]; then
@@ -294,13 +296,29 @@ docker run --rm \
             repo_flag=" -X github.com/wslkit/skrog/internal/buildinfo.Repo=${REPO}"
         fi
 
+        overlay_file=""
+        if [ "$HAS_ROOTFS" = "1" ]; then
+            go run ./tools/mkmanifest \
+                -manifest internal/release/manifest.json \
+                -repo "$EFFECTIVE_REPO" \
+                -out /manifest/manifest.json \
+                /rootfs/skrog-rootfs-*.tar.gz
+            printf "{\"Replace\":{\"/src/internal/release/manifest.json\":\"/manifest/manifest.json\"}}\n" \
+                > /manifest/overlay.json
+            overlay_file="/manifest/overlay.json"
+        fi
+
         # Flags match .github/workflows/release.yml: -trimpath keeps absolute
         # build paths out of the binaries, and the committed rsrc_windows_*.syso
         # files supply the icons/resources automatically on GOOS=windows.
         for arch in amd64 arm64; do
             mkdir -p "/out/$arch"
+            set -- -trimpath -buildvcs=false
+            if [ -n "$overlay_file" ]; then
+                set -- "$@" -overlay "$overlay_file"
+            fi
             CGO_ENABLED=0 GOOS=windows GOARCH="$arch" \
-                go build -trimpath -buildvcs=false \
+                go build "$@" \
                     -ldflags "-s -w -X main.buildVersion=${VERSION}${repo_flag}" \
                     -o "/out/$arch/skrog.exe" ./cmd/skrog
 
@@ -310,9 +328,20 @@ docker run --rm \
                     -o "/out/$arch/skrogw.exe" ./cmd/skrogw
 
             CGO_ENABLED=0 GOOS=windows GOARCH="$arch" \
-                go build -trimpath -buildvcs=false \
+                go build "$@" \
                     -ldflags "-s -w -H=windowsgui${repo_flag}" \
                     -o "/out/$arch/skrogtray.exe" ./cmd/skrogtray
+
+            # Without our checksum in the binary, `skrog upgrade` would replace
+            # the bundled root filesystem with the one the committed manifest names.
+            if [ "$HAS_ROOTFS" = "1" ]; then
+                for sum in /rootfs/skrog-rootfs-*.tar.gz.sha256; do
+                    grep -qaF "$(cut -c1-64 "$sum")" "/out/$arch/skrog.exe" || {
+                        echo "skrog.exe ($arch) does not embed $(basename "$sum")" >&2
+                        exit 1
+                    }
+                done
+            fi
 
             # skrog-relay is a Linux binary copied into integrated WSL distros.
             CGO_ENABLED=0 GOOS=linux GOARCH="$arch" \
@@ -332,7 +361,7 @@ docker run --rm \
             done
         fi
 
-        chown -R "$HOST_UID:$HOST_GID" /out /bundles
+        chown -R "$HOST_UID:$HOST_GID" /out /bundles /manifest
         # Only our own throw-away cache: a cache passed in GO_MOD_CACHE is
         # shared with other projects and keeps its owner and modes.
         if [ "$OWN_MOD_CACHE" = "1" ]; then

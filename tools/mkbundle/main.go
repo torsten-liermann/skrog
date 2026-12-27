@@ -7,33 +7,18 @@
 package main
 
 import (
-	"archive/tar"
-	"compress/gzip"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"flag"
 	"fmt"
-	"io"
 	"os"
-	"path"
 	"path/filepath"
-	"regexp"
 	"strings"
 
 	"github.com/wslkit/skrog/internal/buildinfo"
 	"github.com/wslkit/skrog/internal/bundle"
 	"github.com/wslkit/skrog/internal/lockfile"
+	"github.com/wslkit/skrog/tools/internal/rootfs"
 )
-
-// rootfsNameRe matches published and locally built rootfs filenames:
-//   - skrog-rootfs-<version>-<rev>-<arch>.tar.gz  (current layout)
-//   - skrog-rootfs-<version>-<rev>.tar.gz         (pre-arch layout)
-//   - skrog-rootfs-<version>.tar.gz               (bare initial layout)
-//   - hawser-rootfs-...                           (historical pre-rename)
-var rootfsNameRe = regexp.MustCompile(`^(?:skrog|hawser)-rootfs-([0-9]+\.[0-9]+\.[0-9]+)(?:-([0-9]+))?(?:-(amd64|arm64))?\.tar\.gz$`)
-
-const maxMetadataBytes = 1024
 
 type options struct {
 	rootfsPath    string
@@ -88,24 +73,14 @@ func run(opts options) (string, error) {
 		opts.repo = repo
 	}
 
-	gotSHA, err := sha256File(opts.rootfsPath)
+	gotSHA, err := rootfs.VerifySHA256(opts.rootfsPath, opts.sha256File)
 	if err != nil {
 		return "", err
-	}
-	if opts.sha256File != "" {
-		wantSHA, err := parseSHA256File(opts.sha256File, filepath.Base(opts.rootfsPath))
-		if err != nil {
-			return "", err
-		}
-		if gotSHA != wantSHA {
-			return "", fmt.Errorf("sha256 mismatch for %s: %s says %s, file is %s",
-				filepath.Base(opts.rootfsPath), opts.sha256File, wantSHA, gotSHA)
-		}
 	}
 
 	engineVersion := strings.TrimSpace(opts.engineVersion)
 	if engineVersion == "" {
-		engineVersion, err = detectEngineVersion(opts.rootfsPath)
+		engineVersion, err = rootfs.DetectEngineVersion(opts.rootfsPath)
 		if err != nil {
 			return "", err
 		}
@@ -118,7 +93,7 @@ func run(opts options) (string, error) {
 
 	rootfsURL := opts.rootfsURL
 	if rootfsURL == "" {
-		rootfsURL = defaultRootfsURL(opts.repo, filepath.Base(opts.rootfsPath), engineVersion)
+		rootfsURL = rootfs.DefaultURL(opts.repo, filepath.Base(opts.rootfsPath), engineVersion)
 	}
 
 	lock := lockfile.Lock{
@@ -142,7 +117,7 @@ func run(opts options) (string, error) {
 // one directory must not overwrite each other's bundle.
 func bundleFilename(rootfsName, engineVersion string) string {
 	name := "skrog-bundle-" + engineVersion
-	if _, rev, arch, ok := parseRootfsFilename(rootfsName); ok {
+	if _, rev, arch, ok := rootfs.ParseFilename(rootfsName); ok {
 		for _, part := range []string{rev, arch} {
 			if part != "" {
 				name += "-" + part
@@ -150,129 +125,4 @@ func bundleFilename(rootfsName, engineVersion string) string {
 		}
 	}
 	return name + ".zip"
-}
-
-func sha256File(p string) (string, error) {
-	f, err := os.Open(p)
-	if err != nil {
-		return "", fmt.Errorf("opening rootfs %s: %w", p, err)
-	}
-	defer f.Close()
-	h := sha256.New()
-	if _, err := io.Copy(h, f); err != nil {
-		return "", fmt.Errorf("hashing rootfs %s: %w", p, err)
-	}
-	return hex.EncodeToString(h.Sum(nil)), nil
-}
-
-// parseSHA256File reads a standard sha256sum file (`<hash>  <filename>` or a
-// bare `<hash>`). When filenames are present and multiple lines exist, it
-// matches wantName; if only one line has a different filename, it rejects the
-// mismatch rather than verifying the wrong digest.
-func parseSHA256File(p, wantName string) (string, error) {
-	raw, err := os.ReadFile(p)
-	if err != nil {
-		return "", fmt.Errorf("reading %s: %w", p, err)
-	}
-	var fallback string
-	var matched string
-	lines := 0
-	for _, line := range strings.Split(string(raw), "\n") {
-		line = strings.TrimSpace(line)
-		if line == "" {
-			continue
-		}
-		lines++
-		fields := strings.Fields(line)
-		sum := strings.ToLower(fields[0])
-		if len(fields) == 1 {
-			fallback = sum
-			continue
-		}
-		name := strings.TrimPrefix(fields[1], "*")
-		if path.Base(strings.ReplaceAll(name, `\`, "/")) == wantName {
-			matched = sum
-			break
-		}
-	}
-	if matched != "" {
-		return matched, nil
-	}
-	if lines == 1 && fallback != "" {
-		return fallback, nil
-	}
-	return "", fmt.Errorf("%s has no checksum entry for %s", p, wantName)
-}
-
-// detectEngineVersion prefers the rootfs's own /etc/skrog/engine-version
-// metadata, falling back to the version embedded in the tarball filename.
-func detectEngineVersion(rootfsPath string) (string, error) {
-	if v, err := readMetadataEngineVersion(rootfsPath); err == nil && v != "" {
-		return v, nil
-	}
-	if v, _, _, ok := parseRootfsFilename(filepath.Base(rootfsPath)); ok {
-		return v, nil
-	}
-	return "", fmt.Errorf("cannot determine engine version from %s metadata (/etc/skrog/engine-version) or filename", filepath.Base(rootfsPath))
-}
-
-func readMetadataEngineVersion(rootfsPath string) (string, error) {
-	f, err := os.Open(rootfsPath)
-	if err != nil {
-		return "", err
-	}
-	defer f.Close()
-	gr, err := gzip.NewReader(f)
-	if err != nil {
-		return "", err
-	}
-	defer gr.Close()
-	tr := tar.NewReader(gr)
-	for {
-		hdr, err := tr.Next()
-		if errors.Is(err, io.EOF) {
-			return "", os.ErrNotExist
-		}
-		if err != nil {
-			return "", err
-		}
-		name := strings.TrimPrefix(path.Clean(hdr.Name), "/")
-		if name == "etc/skrog/engine-version" {
-			b, err := io.ReadAll(io.LimitReader(tr, maxMetadataBytes))
-			if err != nil {
-				return "", err
-			}
-			v := strings.TrimSpace(string(b))
-			if v == "" {
-				return "", errors.New("empty /etc/skrog/engine-version")
-			}
-			return v, nil
-		}
-	}
-}
-
-func parseRootfsFilename(name string) (version, rev, arch string, ok bool) {
-	m := rootfsNameRe.FindStringSubmatch(name)
-	if m == nil {
-		return "", "", "", false
-	}
-	return m[1], m[2], m[3], true
-}
-
-// defaultRootfsURL builds a valid lockfile URL whose basename is filename.
-// `skrog install --offline` never fetches this URL, but lockfile.Parse requires
-// a scheme and a plain filename basename (which also names the zip entry).
-func defaultRootfsURL(repo, filename, engineVersion string) string {
-	ver, rev, _, ok := parseRootfsFilename(filename)
-	if ok {
-		tag := "rootfs-v" + ver
-		if rev != "" {
-			tag += "-" + rev
-		}
-		return fmt.Sprintf("https://github.com/%s/releases/download/%s/%s", repo, tag, filename)
-	}
-	if engineVersion != "" {
-		return fmt.Sprintf("https://github.com/%s/releases/download/rootfs-v%s/%s", repo, engineVersion, filename)
-	}
-	return "file:///" + filename
 }

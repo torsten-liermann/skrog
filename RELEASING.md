@@ -408,6 +408,13 @@ Outputs in `<output-dir>`:
   `skrog install --offline <bundle>` installs that exact root filesystem.
 - `SHA256SUMS` — LF-terminated SHA-256 checksums over every output file.
 
+When `--rootfs` is passed, `tools/mkmanifest` also builds an overlaid
+`internal/release/manifest.json` so the compiled binaries pin the supplied
+tarball's SHA-256 and refer to
+`https://github.com/<repo>/releases/download/rootfs-v<version>-<revision>/<file>`.
+Publish the tarball (and its `.sha256`) at that release tag in `<repo>`,
+otherwise only `skrog install --offline` works.
+
 ### Code signing
 
 Pass `--sign-pfx <file>` and `--sign-pass-file <file>` to Authenticode-sign
