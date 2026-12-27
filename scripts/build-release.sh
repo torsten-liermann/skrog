@@ -288,6 +288,19 @@ docker run --rm \
     -e "HOST_GID=$(id -g)" \
     "$go_image" \
     sh -euc '
+        # On every exit, a failed build included: otherwise files owned by root
+        # stay behind in the host directory that cannot be removed.
+        give_back() {
+            chown -R "$HOST_UID:$HOST_GID" /out /bundles /manifest
+            # Only our own throw-away cache: a cache passed in GO_MOD_CACHE is
+            # shared with other projects and keeps its owner and modes.
+            if [ "$OWN_MOD_CACHE" = "1" ]; then
+                chmod -R u+w /go/pkg/mod 2>/dev/null || true
+                chown -R "$HOST_UID:$HOST_GID" /go/pkg/mod
+            fi
+        }
+        trap give_back EXIT
+
         repo_flag=""
         if [ -n "$REPO" ]; then
             go test -run TestConfiguredRepoIsValid \
@@ -359,14 +372,6 @@ docker run --rm \
                     -repo "$EFFECTIVE_REPO" \
                     -out-dir /bundles
             done
-        fi
-
-        chown -R "$HOST_UID:$HOST_GID" /out /bundles /manifest
-        # Only our own throw-away cache: a cache passed in GO_MOD_CACHE is
-        # shared with other projects and keeps its owner and modes.
-        if [ "$OWN_MOD_CACHE" = "1" ]; then
-            chmod -R u+w /go/pkg/mod 2>/dev/null || true
-            chown -R "$HOST_UID:$HOST_GID" /go/pkg/mod
         fi
     '
 
