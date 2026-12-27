@@ -22,6 +22,7 @@ func TestEveryStateFileIsClassified(t *testing.T) {
 		"engines",                // target.EnginesDir
 		"integrations.json",      // integrate.Manager
 		"manifest.json",          // Provisioner.manifestPath
+		"host-access.active",     // provision.hostAccessActiveFileName
 		"distro",                 // Options.DataDir default
 		"rootfs",                 // rootfs cache dir
 		"offline-extract",        // cmd/skrog/installsource.go MkdirTemp
