@@ -68,6 +68,12 @@ func TestStateEntryClassSeesThroughSuffixes(t *testing.T) {
 		"supervisor.log.3":           stateRemove,
 		"audit.log.1":                stateUserData,
 		"rootfs":                     stateCache,
+		"supervisor-stats.json.tmp":  stateRemove, // #577's leftover
+		"manifest.json.tmp":          stateRemove,
+		"supervisor.log.3":           stateRemove,
+		".distrowrite-1296868726":    stateRemove,
+		"audit.log.1":                stateUserData,
+		"rootfs":                     stateCache,
 	} {
 		if got, ok := stateEntryClass(name); !ok || got != want {
 			t.Errorf("stateEntryClass(%q) = %v, %v; want %v", name, got, ok, want)
