@@ -35,8 +35,9 @@ type fakeEngine struct {
 	reapplyBlock   chan struct{}
 	reapplyIn      bool
 	reapplyDeadDur time.Duration
-	// startCtx is the context the last Start was given.
-	startCtx context.Context
+	// startCtx and reapplyCtx are the contexts the last Start and Reapply were
+	// given.
+	startCtx, reapplyCtx context.Context
 	// stopDeadline is the deadline the last Stop was given, if any.
 	stopDeadline time.Time
 }
@@ -69,6 +70,7 @@ func (f *fakeEngine) Reapply(ctx context.Context) error {
 	f.mu.Lock()
 	f.reapplies++
 	f.reapplyIn = true
+	f.reapplyCtx = ctx
 	if dl, ok := ctx.Deadline(); ok {
 		f.reapplyDeadDur = time.Until(dl)
 	}

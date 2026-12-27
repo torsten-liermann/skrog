@@ -67,3 +67,43 @@ func TestEngineStartHasADeadlineThatDockerdOutlives(t *testing.T) {
 		t.Error("dockerd's process context outlived the supervisor")
 	}
 }
+
+// Adopting a running engine launches its agent again when the previous
+// supervisor took it down, which every `skrog upgrade --apply` does. The agent
+// must survive the end of the repair: tied to the repair's own context it was
+// killed as soon as it was up, and docker commands stayed on the slow
+// transport until the engine was restarted.
+func TestAgentOfAnAdoptedEngineOutlivesTheRepair(t *testing.T) {
+	dir := t.TempDir()
+	if err := supervise.WriteDesired(dir, supervise.DesiredRunning); err != nil {
+		t.Fatal(err)
+	}
+	e := &fakeEngine{running: true}
+	s := &supervise.Supervisor{Engine: e, Config: supervise.Config{StateDir: dir}, Log: quiet()}
+
+	life, endLife := context.WithCancel(context.Background())
+	defer endLife()
+	s.TickForTest(life)
+
+	e.mu.Lock()
+	reapplyCtx := e.reapplyCtx
+	e.mu.Unlock()
+	if reapplyCtx == nil {
+		t.Fatal("the running engine was not re-applied")
+	}
+	if reapplyCtx.Err() == nil {
+		t.Error("the repair's context is still live after it returned")
+	}
+
+	r := &procRunner{}
+	if _, err := (&wsl.Local{Runner: r}).Start(reapplyCtx, "d", "root", "skrog-agent"); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.ctx.Err(); err != nil {
+		t.Fatalf("the agent's process context ended with the repair (%v)", err)
+	}
+	endLife()
+	if r.ctx.Err() == nil {
+		t.Error("the agent's process context outlived the supervisor")
+	}
+}
