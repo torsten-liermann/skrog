@@ -15,6 +15,11 @@
 // off, and a crash budget stops a loop from churning all night.
 //
 // Set SKROG_NO_WATCHDOG=1 to go back to spawn-and-exit.
+//
+// With `--installer stop|start|remove`, skrogw acts as a windowless one-shot
+// runner for `skrog.exe installer <verb>` (called by MSI custom actions, where
+// launching the console binary directly would flash a window), waiting for it
+// and passing its exit code on.
 package main
 
 import (
@@ -23,6 +28,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 
@@ -34,6 +40,10 @@ import (
 )
 
 func main() {
+	mode, args, err := parseLaunchArgs(os.Args[1:])
+	if err != nil {
+		os.Exit(2)
+	}
 	self, err := selfexe.Path()
 	if err != nil {
 		os.Exit(1)
@@ -45,7 +55,10 @@ func main() {
 	if _, err := os.Stat(skrog); err != nil {
 		os.Exit(1)
 	}
-	args := append([]string{"supervise"}, os.Args[1:]...)
+
+	if mode == modeInstaller {
+		os.Exit(exitCode(installerCmd(skrog, args).Run()))
+	}
 
 	if os.Getenv("SKROG_NO_WATCHDOG") == "1" {
 		cmd := supervisorCmd(skrog, args)
@@ -56,6 +69,51 @@ func main() {
 		return
 	}
 	os.Exit(watch(skrog, args, stateDir(os.Args[1:])))
+}
+
+type launchMode int
+
+const (
+	modeSupervise launchMode = iota
+	modeInstaller
+)
+
+// parseLaunchArgs decides whether skrogw is launching the supervisor watchdog
+// or running a one-shot MSI installer verb (`--installer stop|start|remove`).
+func parseLaunchArgs(args []string) (launchMode, []string, error) {
+	if len(args) > 0 && (args[0] == "--installer" || strings.HasPrefix(args[0], "--installer=")) {
+		var verb string
+		if args[0] == "--installer" {
+			if len(args) != 2 {
+				return modeInstaller, nil, fmt.Errorf("--installer requires one verb: stop, start, or remove")
+			}
+			verb = args[1]
+		} else {
+			if len(args) != 1 {
+				return modeInstaller, nil, fmt.Errorf("--installer takes no extra arguments")
+			}
+			verb = strings.TrimPrefix(args[0], "--installer=")
+		}
+		switch verb {
+		case "stop", "start", "remove":
+			return modeInstaller, []string{"installer", verb}, nil
+		default:
+			return modeInstaller, nil, fmt.Errorf("unknown installer verb %q", verb)
+		}
+	}
+	return modeSupervise, append([]string{"supervise"}, args...), nil
+}
+
+// installerCmd builds the hidden, console-free child process for an MSI custom
+// action, running skrog.exe from its own directory.
+func installerCmd(skrog string, args []string) *exec.Cmd {
+	cmd := exec.Command(skrog, args...)
+	cmd.Dir = filepath.Dir(skrog)
+	cmd.SysProcAttr = &syscall.SysProcAttr{
+		HideWindow:    true,
+		CreationFlags: windows.CREATE_NO_WINDOW,
+	}
+	return cmd
 }
 
 // supervisorCmd builds the hidden, console-free child process.

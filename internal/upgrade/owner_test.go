@@ -18,7 +18,15 @@ func setRoots(t *testing.T) string {
 	t.Setenv("SCOOP", "")
 	t.Setenv("SCOOP_GLOBAL", "")
 	t.Setenv("ChocolateyInstall", "")
+	setMSIInstallDir(t, "")
 	return base
+}
+
+func setMSIInstallDir(t *testing.T, dir string) {
+	t.Helper()
+	orig := msiInstallDir
+	t.Cleanup(func() { msiInstallDir = orig })
+	msiInstallDir = func() string { return dir }
 }
 
 func TestWingetInstallIsOwned(t *testing.T) {
@@ -147,5 +155,67 @@ func TestForkBuildDoesNotReportWingetOwner(t *testing.T) {
 
 	if owner, owned := OwnedBy(exe); owned {
 		t.Errorf("fork build under WinGet\\Packages reported owner %+v, want unowned", owner)
+	}
+}
+
+func TestMSIInstallIsOwned(t *testing.T) {
+	base := setRoots(t)
+	installDir := filepath.Join(base, "local", "Programs", "skrog")
+	// Windows Installer writes [INSTALLDIR] with a trailing separator.
+	setMSIInstallDir(t, installDir+string(filepath.Separator))
+
+	exe := filepath.Join(installDir, "skrog.exe")
+	owner, owned := OwnedBy(exe)
+	if !owned {
+		t.Fatalf("an MSI install must be recognised as owned: %s", exe)
+	}
+	if owner.Name != "Windows Installer" {
+		t.Errorf("owner = %q, want %q", owner.Name, "Windows Installer")
+	}
+	wantCmd := "install the new .msi from " + buildinfo.ReleasesPageURL()
+	if owner.Command != wantCmd {
+		t.Errorf("command = %q, want %q", owner.Command, wantCmd)
+	}
+
+	// Case-insensitive match.
+	upperExe := filepath.Join(base, "LOCAL", "PROGRAMS", "SKROG", "SKROG.EXE")
+	if _, owned := OwnedBy(upperExe); !owned {
+		t.Errorf("MSI ownership must not depend on path casing: %s", upperExe)
+	}
+
+	// A binary in another directory is still unmanaged.
+	other := filepath.Join(base, "other", "skrog.exe")
+	if owner, owned := OwnedBy(other); owned {
+		t.Errorf("%s was reported as owned by %s, want unmanaged", other, owner.Name)
+	}
+}
+
+func TestMSIInstallUsesForkReleasesURL(t *testing.T) {
+	base := setRoots(t)
+	installDir := filepath.Join(base, "local", "Programs", "skrog")
+	setMSIInstallDir(t, installDir)
+
+	orig := buildinfo.Repo
+	t.Cleanup(func() { buildinfo.Repo = orig })
+	buildinfo.Repo = "example/skrog-fork"
+
+	owner, owned := OwnedBy(filepath.Join(installDir, "skrog.exe"))
+	if !owned {
+		t.Fatal("fork MSI install must still be recognised as owned")
+	}
+	if owner.Name != "Windows Installer" {
+		t.Errorf("owner = %q, want %q", owner.Name, "Windows Installer")
+	}
+	wantCmd := "install the new .msi from https://github.com/example/skrog-fork/releases"
+	if owner.Command != wantCmd {
+		t.Errorf("command = %q, want %q", owner.Command, wantCmd)
+	}
+}
+
+func TestDirectoryWithoutMSIRegistryValueStaysUnmanaged(t *testing.T) {
+	base := setRoots(t)
+	exe := filepath.Join(base, "local", "Programs", "skrog", "skrog.exe")
+	if owner, owned := OwnedBy(exe); owned {
+		t.Errorf("%s was reported as owned by %s without an MSI InstallDir registry value", exe, owner.Name)
 	}
 }
