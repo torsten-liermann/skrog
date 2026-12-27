@@ -424,7 +424,10 @@ func (s *Supervisor) tick(ctx context.Context) {
 	// would park the reconciler while holding the lock, and every Demand --
 	// every docker command -- would hang instead of failing. The probe above
 	// is outside mu and bounded for exactly this reason; so is this.
-	rctx, cancel := context.WithTimeout(ctx, reapplyTimeout)
+	//
+	// The agent it launches is tied to the supervisor, as in startEngine: with
+	// rctx it was killed by the cancel below, right after it came up.
+	rctx, cancel := context.WithTimeout(wsl.WithProcessLifetime(ctx, ctx), reapplyTimeout)
 	err := s.Engine.Reapply(rctx)
 	cancel()
 	if err != nil {
