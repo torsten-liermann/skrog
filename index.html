@@ -1,0 +1,71 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Skrog fork by Torsten Liermann: Docker Engine on Windows</title>
+<meta name="description" content="Open-source fork of Skrog, maintained by Torsten Liermann. Runs the upstream Docker Engine on Windows in its own WSL 2 distribution.">
+<link rel="canonical" href="https://skrog.liermann-it.de/">
+<style>
+:root{--bg:#fbfaf7;--ink:#1d2329;--soft:#5b6670;--line:#dcd9d0;--accent:#0b5c7a;--code:#f0eee7}
+@media (prefers-color-scheme:dark){:root{--bg:#14181c;--ink:#e6e4de;--soft:#9aa5ae;--line:#2d343b;--accent:#6bbfdd;--code:#1e2429}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.6 "Segoe UI",system-ui,sans-serif}
+main,footer{max-width:46rem;margin:0 auto;padding:0 1.25rem}
+main{padding-top:4rem;padding-bottom:2rem}
+h1{font-size:2.3rem;line-height:1.15;letter-spacing:-.02em;margin:0 0 .75rem}
+h2{font-size:1.25rem;margin:2.75rem 0 .6rem}
+p{margin:0 0 1rem}
+.lead{font-size:1.2rem;color:var(--soft)}
+a{color:var(--accent);text-underline-offset:.15em}
+a:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
+dl{margin:2rem 0 0;border-top:1px solid var(--line)}
+dl div{display:grid;grid-template-columns:9rem 1fr;gap:1rem;padding:.6rem 0;border-bottom:1px solid var(--line)}
+dt{color:var(--soft)}dd{margin:0}
+ul{margin:0;padding-left:1.2rem}li{margin:.45rem 0}
+code{font:.9em/1.5 Consolas,ui-monospace,monospace}
+pre{background:var(--code);padding:1rem;overflow-x:auto;border-radius:6px;margin:0 0 1rem}
+footer{border-top:1px solid var(--line);padding-top:1.25rem;padding-bottom:3rem;color:var(--soft);font-size:.92rem}
+@media (max-width:34rem){dl div{grid-template-columns:1fr;gap:0}h1{font-size:1.8rem}main{padding-top:2.5rem}}
+</style>
+</head>
+<body>
+<main>
+<h1>Skrog fork by Torsten Liermann</h1>
+<p class="lead">Skrog runs the upstream Docker Engine on Windows in its own WSL&nbsp;2 distribution and serves the Docker API on a Windows pipe. Docker Compose, Dev Containers and Testcontainers use it like any other Docker installation.</p>
+
+<dl>
+<div><dt>Maintainer</dt><dd>Torsten Liermann (<a href="https://github.com/torsten-liermann">GitHub</a>, <a href="https://www.liermann-it.de/">website</a>)</dd></div>
+<div><dt>Source code</dt><dd><a href="https://github.com/torsten-liermann/skrog/tree/integration">github.com/torsten-liermann/skrog</a>, branch <code>integration</code></dd></div>
+<div><dt>Based on</dt><dd><a href="https://github.com/wslkit/skrog">wslkit/skrog</a>, version 0.16.4 and later changes</dd></div>
+<div><dt>License</dt><dd><a href="https://github.com/torsten-liermann/skrog/blob/integration/LICENSE">Apache License 2.0</a></dd></div>
+<div><dt>Status</dt><dd>In development, no public release yet</dd></div>
+</dl>
+
+<h2>What this fork changes</h2>
+<ul>
+<li>Testcontainers for Java starts, including its Ryuk cleanup container.</li>
+<li>Containers reach services on the Windows host as <code>host.docker.internal</code>, also those that listen on 127.0.0.1 only.</li>
+<li>Stopping the engine shuts containers down cleanly, so databases do not have to recover.</li>
+<li>Installation works offline from a bundle, and downloads use the proxy configured in Windows.</li>
+<li><code>docker login</code> stores passwords in the Windows Credential Manager.</li>
+<li>A per-user MSI installs and upgrades Skrog while containers keep running.</li>
+</ul>
+<p style="margin-top:1rem"><a href="https://github.com/torsten-liermann/skrog/compare/main...integration">All changes compared with the original</a></p>
+
+<h2>Build it yourself</h2>
+<p>The build needs Linux with Docker. It produces ZIP and MSI packages for amd64 and arm64.</p>
+<pre><code>git clone -b integration https://github.com/torsten-liermann/skrog
+cd skrog
+./scripts/build-release.sh --version 0.17.9 \
+  --repo torsten-liermann/skrog dist</code></pre>
+<p>Signing and offline bundles are described in <a href="https://github.com/torsten-liermann/skrog/blob/integration/RELEASING.md">RELEASING.md</a>.</p>
+
+<h2>Relation to the original project</h2>
+<p>This fork is maintained independently of the original project and its author. Documentation for the original is at <a href="https://wslkit.github.io/skrog/">wslkit.github.io/skrog</a>. Docker is a trademark of Docker, Inc.</p>
+</main>
+<footer>
+<a href="https://www.liermann-it.de/impressum/">Impressum</a> · <a href="https://www.liermann-it.de/datenschutz/">Datenschutz</a>
+</footer>
+</body>
+</html>
