@@ -1727,7 +1727,10 @@ func (p *Provisioner) StopEngine(ctx context.Context, opts Options) error {
 
 	if running && stopping(opts) {
 		// `skrog stop` and the supervisor can both get here for one stop.
-		wctx, cancel := context.WithTimeout(ctx, preTerminateBudget(ctx, dockerdStopTimeout, terminateReserve))
+		// It gets all the time a stop may take, so that running out of it
+		// means the other one is stuck, not merely slow.
+		wctx, cancel := context.WithTimeout(ctx, preTerminateBudget(ctx,
+			dockerdStopTimeout+removeEmulationTimeout+terminateReserve, terminateReserve))
 		running = !p.awaitOtherStop(wctx, opts)
 		cancel()
 	}
