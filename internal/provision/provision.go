@@ -1626,7 +1626,16 @@ func (m *Manifest) EngineRefOrDerived() string {
 	if m.EngineRef != "" {
 		return m.EngineRef
 	}
-	return release.RefFromURL(m.EngineVersion, m.RootfsURL)
+	ref := release.RefFromURL(m.EngineVersion, m.RootfsURL)
+	if ref == m.EngineVersion {
+		// No revision in the URL: an offline bundle records the path it was
+		// unpacked to. Reported as the bare version, `skrog upgrade` offered
+		// the very rootfs that is installed as an upgrade.
+		if known := release.RefForSHA256(m.RootfsSHA256); known != "" {
+			return known
+		}
+	}
+	return ref
 }
 
 // IsLegacySession reports whether this manifest was written by an install

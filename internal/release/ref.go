@@ -34,3 +34,23 @@ func RefFromURL(version, rootfsURL string) string {
 	}
 	return version
 }
+
+// RefForSHA256 returns the ref of the engine in this build's manifest whose
+// rootfs has the given checksum, or "" when there is none.
+//
+// The checksum identifies a rootfs wherever it was installed from. An offline
+// bundle leaves only the path it was unpacked to, which carries no revision.
+func RefForSHA256(sum string) string {
+	m, err := Load()
+	if err != nil || sum == "" {
+		return ""
+	}
+	for _, e := range m.Engines {
+		for _, r := range e.Rootfs {
+			if strings.EqualFold(r.SHA256, sum) {
+				return RefFromURL(e.Version, r.URL)
+			}
+		}
+	}
+	return ""
+}
