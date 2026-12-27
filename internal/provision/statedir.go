@@ -46,6 +46,7 @@ var stateEntries = map[string]stateClass{
 	// Supervisor records and requests (internal/supervise).
 	"desired-state":         stateRemove,
 	"engine-state":          stateRemove,
+	"engine-stopping":       stateRemove,
 	"start-request":         stateRemove,
 	"restart-request":       stateRemove,
 	"maintenance-hold":      stateRemove,

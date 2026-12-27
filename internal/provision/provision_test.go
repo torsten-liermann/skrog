@@ -1289,7 +1289,7 @@ func TestStopEngineSignalsDockerdBeforeEmulationAndTerminate(t *testing.T) {
 	p := &provision.Provisioner{WSL: w, Logger: quietLogger()}
 
 	began := time.Now()
-	if err := p.StopEngine(context.Background(), provision.Options{}); err != nil {
+	if err := p.StopEngine(context.Background(), provision.Options{StateDir: t.TempDir()}); err != nil {
 		t.Fatalf("StopEngine: %v", err)
 	}
 
@@ -1357,7 +1357,7 @@ func TestStopEngineNeverBootsAStoppedDistro(t *testing.T) {
 		w.distros = []wsl.Distro{{Name: provision.DefaultDistro, State: "Stopped", Version: 2}}
 		p := &provision.Provisioner{WSL: w, Logger: quietLogger()}
 
-		if err := p.StopEngine(context.Background(), provision.Options{}); err != nil {
+		if err := p.StopEngine(context.Background(), provision.Options{StateDir: t.TempDir()}); err != nil {
 			t.Fatalf("StopEngine: %v", err)
 		}
 		if len(w.execs) != 0 {
@@ -1373,7 +1373,7 @@ func TestStopEngineNeverBootsAStoppedDistro(t *testing.T) {
 		w.listErr = errors.New("wslservice unavailable")
 		p := &provision.Provisioner{WSL: w, Logger: quietLogger()}
 
-		if err := p.StopEngine(context.Background(), provision.Options{}); err != nil {
+		if err := p.StopEngine(context.Background(), provision.Options{StateDir: t.TempDir()}); err != nil {
 			t.Fatalf("StopEngine: %v", err)
 		}
 		if len(w.execs) != 0 {
@@ -1393,7 +1393,7 @@ func TestStopEngineTerminatesWhenExecFails(t *testing.T) {
 	logger := slog.New(slog.NewTextHandler(&logs, nil))
 	p := &provision.Provisioner{WSL: w, Logger: logger}
 
-	if err := p.StopEngine(context.Background(), provision.Options{}); err != nil {
+	if err := p.StopEngine(context.Background(), provision.Options{StateDir: t.TempDir()}); err != nil {
 		t.Fatalf("StopEngine: %v", err)
 	}
 	if len(w.terminated) != 1 || w.terminated[0] != provision.DefaultDistro {
@@ -1428,7 +1428,7 @@ func TestStopEngineTerminatesWhenExecTimesOutAndRespectsCallerDeadline(t *testin
 			ctx, cancel := context.WithTimeout(context.Background(), 600*time.Millisecond)
 			defer cancel()
 
-			if err := p.StopEngine(ctx, provision.Options{}); err != nil {
+			if err := p.StopEngine(ctx, provision.Options{StateDir: t.TempDir()}); err != nil {
 				t.Fatalf("StopEngine: %v", err)
 			}
 			if len(w.terminated) != 1 || w.terminated[0] != provision.DefaultDistro {
@@ -1450,7 +1450,7 @@ func TestStopEngineBoundsDistroListingAndTerminatesOnTimeout(t *testing.T) {
 		p := &provision.Provisioner{WSL: w, Logger: quietLogger()}
 
 		began := time.Now()
-		if err := p.StopEngine(context.Background(), provision.Options{}); err != nil {
+		if err := p.StopEngine(context.Background(), provision.Options{StateDir: t.TempDir()}); err != nil {
 			t.Fatalf("StopEngine: %v", err)
 		}
 		if len(w.listDeadlines) != 1 || w.listDeadlines[0].IsZero() {
@@ -1472,7 +1472,7 @@ func TestStopEngineBoundsDistroListingAndTerminatesOnTimeout(t *testing.T) {
 		ctx, cancel := context.WithTimeout(context.Background(), 600*time.Millisecond)
 		defer cancel()
 
-		if err := p.StopEngine(ctx, provision.Options{}); err != nil {
+		if err := p.StopEngine(ctx, provision.Options{StateDir: t.TempDir()}); err != nil {
 			t.Fatalf("StopEngine: %v", err)
 		}
 		if len(w.execs) != 0 {
@@ -1504,7 +1504,7 @@ func TestStopEngineTerminatesWhenCancelledDuringGracefulWait(t *testing.T) {
 	}
 
 	p := &provision.Provisioner{WSL: w, Logger: quietLogger()}
-	if err := p.StopEngine(ctx, provision.Options{}); err != nil {
+	if err := p.StopEngine(ctx, provision.Options{StateDir: t.TempDir()}); err != nil {
 		t.Fatalf("StopEngine: %v", err)
 	}
 	if len(w.terminated) != 1 || w.terminated[0] != provision.DefaultDistro {
@@ -1520,5 +1520,125 @@ func TestStopEngineTerminatesWhenCancelledDuringGracefulWait(t *testing.T) {
 	}
 	if len(w.execs) != 1 {
 		t.Errorf("expected only the aborted dockerd stop exec, got %d exec(s): %v", len(w.execs), w.execs)
+	}
+}
+
+// A probe that execs into the distro while it is being terminated boots it
+// again. While StopEngine runs, asking about the engine must not exec.
+func TestProbeDuringStopNeverEntersTheDistro(t *testing.T) {
+	opts := provision.Options{StateDir: t.TempDir()}
+	w := bootedWSL()
+	w.socketAlwaysUp = true
+	p := &provision.Provisioner{WSL: w, Logger: quietLogger()}
+	if !p.EngineRunning(context.Background(), opts) {
+		t.Fatal("engine not running before the stop")
+	}
+
+	probed := false
+	w.onExec = func(args []string) {
+		if probed || !strings.Contains(strings.Join(args, " "), "kill -TERM") {
+			return
+		}
+		probed = true
+		before := len(w.execs)
+		// Another process has its own Provisioner.
+		other := &provision.Provisioner{WSL: w, Logger: quietLogger()}
+		if other.EngineRunning(context.Background(), opts) {
+			t.Error("an engine that is shutting down was reported running")
+		}
+		if n := len(w.execs) - before; n != 0 {
+			t.Errorf("the probe ran %d exec(s) in a distro about to be terminated", n)
+		}
+	}
+	if err := p.StopEngine(context.Background(), opts); err != nil {
+		t.Fatal(err)
+	}
+	if !probed {
+		t.Fatal("the stop never signalled dockerd, so nothing was tested")
+	}
+	if left, _ := filepath.Glob(filepath.Join(opts.StateDir, "engine-stopping")); len(left) != 0 {
+		t.Error("the marker outlived the stop")
+	}
+}
+
+// `skrog stop` asks the supervisor and may stop the engine itself as well.
+func TestSecondStopWaitsForTheFirst(t *testing.T) {
+	opts := provision.Options{StateDir: t.TempDir()}
+	marker := filepath.Join(opts.StateDir, "engine-stopping")
+	if err := os.WriteFile(marker, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	w := bootedWSL()
+	p := &provision.Provisioner{WSL: w, Logger: quietLogger()}
+	const first = 500 * time.Millisecond
+	go func() {
+		time.Sleep(first)
+		w.mu.Lock()
+		w.setState(provision.DefaultDistro, "Stopped")
+		w.mu.Unlock()
+		os.Remove(marker)
+	}()
+	began := time.Now()
+	if err := p.StopEngine(context.Background(), opts); err != nil {
+		t.Fatal(err)
+	}
+	if took := time.Since(began); took < first {
+		t.Errorf("returned after %s, before the first stop was done", took)
+	}
+	if len(w.execs) != 0 {
+		t.Errorf("the second stop ran %d exec(s): %v", len(w.execs), w.execs)
+	}
+}
+
+// Ctrl+C in `skrog stop`, then `skrog stop` again: the marker of the first is
+// still there, but nobody is stopping the engine.
+func TestStopTakesOverFromAKilledStop(t *testing.T) {
+	opts := provision.Options{StateDir: t.TempDir()}
+	marker := filepath.Join(opts.StateDir, "engine-stopping")
+	if err := os.WriteFile(marker, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	almostStale := time.Now().Add(-4500 * time.Millisecond)
+	if err := os.Chtimes(marker, almostStale, almostStale); err != nil {
+		t.Fatal(err)
+	}
+	w := bootedWSL()
+	p := &provision.Provisioner{WSL: w, Logger: quietLogger()}
+	if err := p.StopEngine(context.Background(), opts); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(strings.Join(w.order, "\n"), "kill -TERM") {
+		t.Errorf("dockerd was never asked to stop:\n%s", strings.Join(w.order, "\n"))
+	}
+}
+
+// A stop that was killed leaves its marker behind.
+func TestStaleStoppingMarker(t *testing.T) {
+	opts := provision.Options{StateDir: t.TempDir()}
+	marker := filepath.Join(opts.StateDir, "engine-stopping")
+	w := bootedWSL()
+	w.socketAlwaysUp = true
+	p := &provision.Provisioner{WSL: w, Logger: quietLogger()}
+	if err := os.WriteFile(marker, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-10 * time.Second)
+	if err := os.Chtimes(marker, old, old); err != nil {
+		t.Fatal(err)
+	}
+	if !p.EngineRunning(context.Background(), opts) {
+		t.Error("an old marker hides a running engine")
+	}
+
+	if err := os.WriteFile(marker, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.StartEngine(context.Background(), opts); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range w.started {
+		if strings.Contains(strings.Join(args, " "), "dockerd") {
+			t.Errorf("StartEngine launched a second dockerd beside the running one: %v", args)
+		}
 	}
 }

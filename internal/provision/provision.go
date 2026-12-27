@@ -792,6 +792,10 @@ func (p *Provisioner) StartEngine(ctx context.Context, opts Options) error {
 
 	ph := newStartPhases()
 
+	// A stop that was killed halfway leaves its marker, and with it the probe
+	// below would call a running engine down.
+	_ = os.Remove(stoppingFile(opts))
+
 	if running, _ := p.engineRunning(ctx, opts); running {
 		p.logger().Info("engine already running", "distro", opts.Distro)
 		// Reported, not fatal: the engine IS running and usable, and refusing
@@ -1219,7 +1223,9 @@ func (p *Provisioner) engineRunning(ctx context.Context, opts Options) (bool, er
 			break
 		}
 	}
-	if !alive {
+	// On its way down is down: an exec that reaches WSL as the distro is
+	// terminated boots it again (see stoppingFile).
+	if !alive || stopping(opts) {
 		return false, nil
 	}
 
@@ -1583,6 +1589,83 @@ func preTerminateBudget(ctx context.Context, max, reserve time.Duration) time.Du
 	return budget
 }
 
+// stoppingFile marks an engine that StopEngine is shutting down.
+//
+// The distro stays Running until dockerd has exited, and every process that
+// asks about the engine meanwhile (`skrog status`, the tray, another CLI)
+// lists it as running and execs into it. An exec that WSL receives while it
+// terminates the distro starts it again: the engine is then down, its VM is
+// not, and `skrog stop` waits until it times out. The marker keeps new probes
+// out, and those already under way finish while dockerd shuts down.
+func stoppingFile(opts Options) string {
+	return filepath.Join(opts.StateDir, "engine-stopping")
+}
+
+const (
+	// The stopping process touches the marker every stoppingBeat. One that has
+	// not been touched for stoppingMaxAge belongs to a process that was killed
+	// (Ctrl+C in `skrog stop`) and says nothing about the engine.
+	stoppingBeat   = time.Second
+	stoppingMaxAge = 5 * time.Second
+)
+
+func stopping(opts Options) bool {
+	st, err := os.Stat(stoppingFile(opts))
+	return err == nil && time.Since(st.ModTime()) < stoppingMaxAge
+}
+
+// markStopping keeps the marker fresh until the returned function removes it.
+// Best-effort: without it the stop works as before.
+func (p *Provisioner) markStopping(opts Options) func() {
+	path := stoppingFile(opts)
+	err := os.MkdirAll(opts.StateDir, 0o755)
+	if err == nil {
+		err = os.WriteFile(path, nil, 0o644)
+	}
+	if err != nil {
+		p.logger().Debug("could not mark the engine as stopping", "error", err)
+		return func() {}
+	}
+	quit, done := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(done)
+		tick := time.NewTicker(stoppingBeat)
+		defer tick.Stop()
+		for {
+			select {
+			case <-quit:
+				return
+			case now := <-tick.C:
+				_ = os.Chtimes(path, now, now)
+			}
+		}
+	}()
+	return func() {
+		close(quit)
+		<-done
+		_ = os.Remove(path)
+	}
+}
+
+// awaitOtherStop waits for a stop another process has under way and reports
+// whether it took the distro down. It only lists: signalling dockerd a second
+// time would exec into a distro that is about to be terminated. When that
+// process dies, its marker goes stale and the caller does the stop itself.
+func (p *Provisioner) awaitOtherStop(ctx context.Context, opts Options) bool {
+	for stopping(opts) {
+		if running, err := p.DistroRunning(ctx, opts); err == nil && !running {
+			return true
+		}
+		select {
+		case <-ctx.Done():
+			return false
+		case <-time.After(200 * time.Millisecond):
+		}
+	}
+	running, err := p.DistroRunning(ctx, opts)
+	return err == nil && !running
+}
+
 // stopDockerd sends SIGTERM to dockerd inside an already-running distro and
 // waits until it exits or the bounded timeout elapses. Best-effort: failures
 // and timeouts are logged so StopEngine still proceeds to Terminate.
@@ -1642,7 +1725,15 @@ func (p *Provisioner) StopEngine(ctx context.Context, opts Options) error {
 			"distro", opts.Distro)
 	}
 
+	if running && stopping(opts) {
+		// `skrog stop` and the supervisor can both get here for one stop.
+		wctx, cancel := context.WithTimeout(ctx, preTerminateBudget(ctx, dockerdStopTimeout, terminateReserve))
+		running = !p.awaitOtherStop(wctx, opts)
+		cancel()
+	}
 	if running {
+		defer p.markStopping(opts)()
+
 		// Stop dockerd before removing emulation handlers: running
 		// foreign-architecture containers may still need binfmt_misc while
 		// shutting down.
